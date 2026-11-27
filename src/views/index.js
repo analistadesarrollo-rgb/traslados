@@ -296,6 +296,7 @@ function renderNumbers(auth) {
   <h1>Números autorizados</h1>
   <p class="muted">Solo los números registrados aquí pueden solicitar traslados por WhatsApp. Se comparan los últimos 10 dígitos del número de WhatsApp contra la clave normalizada guardada.</p>
   <div class="section">
+    <div id="n-msg" class="msg"></div>
     <div class="filters">
       <input id="n-phone" placeholder="Número (solo dígitos, con indicativo)" oninput="updatePreview()">
       <input id="n-label" placeholder="Etiqueta (opcional, ej: Juan Pérez)">
@@ -306,19 +307,47 @@ function renderNumbers(auth) {
     <tbody><tr><td colspan="4" class="muted">cargando...</td></tr></tbody></table>
   </div>
 
+  <div class="section inline-edit" id="n-edit-box">
+    <h2>Editar número autorizado <span id="ne-ref" class="muted"></span></h2>
+    <div class="form-grid">
+      <div><label>Número (solo dígitos, con indicativo)</label><input id="ne-phone" placeholder="Número" oninput="updateEditPreview()"></div>
+      <div><label>Etiqueta (opcional)</label><input id="ne-label" placeholder="Ej: Juan Pérez"></div>
+      <div class="row-actions">
+        <button class="btn" onclick="saveEdit()">Guardar cambios</button>
+        <button class="btn secondary" onclick="closeEdit()">Cancelar</button>
+      </div>
+    </div>
+    <p id="ne-preview" style="color:#60a5fa;font-size:0.9em;margin:8px 0 0"></p>
+  </div>
+
   <script>
+  let NUMBERS = [];
   function esc(v){ return String(v==null?'':v).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  function msg(text, ok){
+    const el = document.getElementById('n-msg');
+    el.className = 'msg ' + (ok ? 'ok' : 'err');
+    el.textContent = text;
+    setTimeout(()=>{ el.className='msg'; el.textContent=''; }, 5000);
+  }
+  function normalizePreview(phone){
+    const digits = String(phone||'').replace(/[^0-9]/g,'');
+    return digits.length > 10 ? digits.slice(-10) : digits;
+  }
   async function loadNumbers(){
     try{
       const r = await fetch('/api/allowed-numbers'); if(!r.ok) throw new Error(r.status);
       const d = await r.json();
+      NUMBERS = d.items || [];
       const tb = document.querySelector('#tbl-numbers tbody');
-      if(!d.items.length){ tb.innerHTML = '<tr><td colspan="4" class="muted">Sin números registrados (todos los números están permitidos)</td></tr>'; return; }
-      tb.innerHTML = d.items.map(n => \`<tr>
+      if(!NUMBERS.length){ tb.innerHTML = '<tr><td colspan="4" class="muted">Sin números registrados (todos los números están permitidos)</td></tr>'; return; }
+      tb.innerHTML = NUMBERS.map(n => \`<tr>
         <td>\${esc(n.phone_number)}</td>
         <td>\${esc(n.label||'-')}</td>
         <td>\${esc((n.created_at||'').replace('T',' '))}</td>
-        <td><button class="btn danger small" onclick="removeNumber('\${esc(n.phone_number)}')">Eliminar</button></td>
+        <td><div class="row-actions">
+          <button class="btn small" onclick="openEdit('\${esc(n.phone_number)}')">Editar</button>
+          <button class="btn danger small" onclick="removeNumber('\${esc(n.phone_number)}')">Eliminar</button>
+        </div></td>
       </tr>\`).join('');
     }catch(e){ document.querySelector('#tbl-numbers tbody').innerHTML = '<tr><td colspan="4">Error: '+esc(e.message)+'</td></tr>'; }
   }
@@ -326,9 +355,52 @@ function renderNumbers(auth) {
     const phone = document.getElementById('n-phone').value.trim();
     const el = document.getElementById('n-preview');
     if(!phone){ el.textContent=''; return; }
-    const digits = phone.replace(/[^0-9]/g,'');
-    const normalized = digits.length > 10 ? digits.slice(-10) : digits;
-    el.textContent = 'Se guardará como: ' + normalized;
+    el.textContent = 'Se guardará como: ' + normalizePreview(phone);
+  }
+  function updateEditPreview(){
+    const phone = document.getElementById('ne-phone').value.trim();
+    const el = document.getElementById('ne-preview');
+    if(!phone){ el.textContent=''; return; }
+    el.textContent = 'Se guardará como: ' + normalizePreview(phone);
+  }
+  function openEdit(phone){
+    const item = NUMBERS.find(x => x.phone_number === phone);
+    if(!item) return;
+    window.__editPhone = phone;
+    document.getElementById('ne-ref').textContent = phone;
+    document.getElementById('ne-phone').value = item.phone_number || '';
+    document.getElementById('ne-label').value = item.label || '';
+    updateEditPreview();
+    document.getElementById('n-edit-box').style.display = 'block';
+    document.getElementById('n-edit-box').scrollIntoView({ behavior:'smooth' });
+  }
+  function closeEdit(){
+    window.__editPhone = null;
+    document.getElementById('ne-preview').textContent = '';
+    document.getElementById('n-edit-box').style.display = 'none';
+  }
+  async function saveEdit(){
+    const originalPhone = window.__editPhone;
+    if(!originalPhone) return;
+    const phone = document.getElementById('ne-phone').value.trim();
+    const label = document.getElementById('ne-label').value.trim();
+    if(!phone){
+      msg('Ingrese un número válido', false);
+      return;
+    }
+    const r = await fetch('/api/allowed-numbers/' + encodeURIComponent(originalPhone), {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone_number: phone, label }),
+    });
+    const d = await r.json().catch(()=>({}));
+    if(r.ok){
+      msg('Número actualizado correctamente', true);
+      closeEdit();
+      loadNumbers();
+    } else {
+      msg(d.error || 'No se pudo actualizar el número', false);
+    }
   }
   async function addNumber(){
     const phone = document.getElementById('n-phone').value.trim();
@@ -343,15 +415,17 @@ function renderNumbers(auth) {
       document.getElementById('n-phone').value = '';
       document.getElementById('n-label').value = '';
       document.getElementById('n-preview').textContent = '';
+      msg('Número agregado correctamente', true);
       loadNumbers();
     } else {
       const d = await r.json().catch(()=>({}));
-      alert(d.error || 'No se pudo agregar el número');
+      msg(d.error || 'No se pudo agregar el número', false);
     }
   }
   async function removeNumber(phone){
     if(!confirm('¿Eliminar el número '+phone+'?')) return;
     await fetch('/api/allowed-numbers/'+encodeURIComponent(phone), { method: 'DELETE' });
+    if(window.__editPhone === phone) closeEdit();
     loadNumbers();
   }
   loadNumbers();

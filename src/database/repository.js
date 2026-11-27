@@ -340,6 +340,70 @@ function removeAllowedNumber(phoneNumber) {
   return res.changes > 0;
 }
 
+function updateAllowedNumber(currentPhone, fields = {}) {
+  const db = getDb();
+  const currentKey = normalizePhoneKey(currentPhone);
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const existing = db
+      .prepare('SELECT * FROM allowed_numbers WHERE phone_number = ?')
+      .get(currentKey);
+    if (!existing) {
+      db.exec('COMMIT');
+      return { ok: false, reason: 'not_found' };
+    }
+
+    const nextKey =
+      fields.phone_number !== undefined
+        ? normalizePhoneKey(fields.phone_number)
+        : currentKey;
+    if (!nextKey) {
+      db.exec('COMMIT');
+      return { ok: false, reason: 'invalid' };
+    }
+
+    const nextLabel =
+      fields.label !== undefined
+        ? (String(fields.label).trim() || null)
+        : existing.label;
+
+    if (nextKey !== currentKey) {
+      const conflict = db
+        .prepare('SELECT 1 FROM allowed_numbers WHERE phone_number = ?')
+        .get(nextKey);
+      if (conflict) {
+        db.exec('COMMIT');
+        return { ok: false, reason: 'conflict' };
+      }
+      db.prepare(
+        'UPDATE allowed_numbers SET phone_number = ?, label = ? WHERE phone_number = ?'
+      ).run(nextKey, nextLabel, currentKey);
+    } else {
+      db.prepare('UPDATE allowed_numbers SET label = ? WHERE phone_number = ?').run(
+        nextLabel,
+        currentKey
+      );
+    }
+
+    const item = db
+      .prepare('SELECT * FROM allowed_numbers WHERE phone_number = ?')
+      .get(nextKey);
+    db.exec('COMMIT');
+    return { ok: true, item };
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch (_) {
+      /* ignore rollback errors */
+    }
+    if (/UNIQUE constraint failed/i.test(String(err.message))) {
+      return { ok: false, reason: 'conflict' };
+    }
+    throw err;
+  }
+}
+
 /**
  * Obtiene la etiqueta de un número autorizado.
  * @param {string} phone
@@ -778,6 +842,7 @@ module.exports = {
   isAllowedNumber,
   countAllowedNumbers,
   addAllowedNumber,
+  updateAllowedNumber,
   removeAllowedNumber,
   getNumberLabel,
   normalizePhoneKey,

@@ -61,6 +61,7 @@ router.get('/history/:id', requireAuth, requireRole('admin'), controller.history
 router.get('/qr', requireAuth, requireRole('admin'), controller.qr);
 router.get('/allowed-numbers', requireAuth, requireRole('admin'), controller.listAllowedNumbers);
 router.post('/allowed-numbers', requireAuth, requireRole('admin'), controller.addAllowedNumber);
+router.patch('/allowed-numbers/:phone', requireAuth, requireRole('admin'), controller.updateAllowedNumber);
 router.delete('/allowed-numbers/:phone', requireAuth, requireRole('admin'), controller.removeAllowedNumber);
 router.get('/allowed-numbers/debug', requireAuth, requireRole('admin'), (req, res) => {
   const items = repo.listAllowedNumbers().map(n => ({

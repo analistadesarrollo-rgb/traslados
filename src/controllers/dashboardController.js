@@ -121,6 +121,53 @@ function addAllowedNumber(req, res) {
 }
 
 /**
+ * PATCH /api/allowed-numbers/:phone -> actualiza número y/o etiqueta
+ */
+function updateAllowedNumber(req, res) {
+  const currentPhone = req.params.phone;
+  const body = req.body || {};
+
+  if (body.phone_number === undefined && body.label === undefined) {
+    return res.status(400).json({ error: 'No se enviaron cambios' });
+  }
+
+  const fields = {};
+  if (body.phone_number !== undefined) {
+    const digits = String(body.phone_number || '').replace(/[^0-9]/g, '');
+    if (!digits || digits.length < 8) {
+      return res.status(400).json({ error: 'Número inválido' });
+    }
+    fields.phone_number = digits;
+  }
+  if (body.label !== undefined) {
+    fields.label = String(body.label || '').trim().slice(0, 120);
+  }
+
+  const result = repo.updateAllowedNumber(currentPhone, fields);
+  if (!result.ok) {
+    if (result.reason === 'not_found') {
+      return res.status(404).json({ error: 'Número no encontrado' });
+    }
+    if (result.reason === 'conflict') {
+      return res.status(409).json({ error: 'Ya existe un número autorizado con ese número' });
+    }
+    return res.status(400).json({ error: 'Número inválido' });
+  }
+
+  logger.info('Número autorizado actualizado', {
+    from: repo.normalizePhoneKey(currentPhone),
+    to: result.item.phone_number,
+    actor: req.auth ? req.auth.username : null,
+  });
+
+  return res.json({
+    item: result.item,
+    items: repo.listAllowedNumbers(),
+    normalizedKey: result.item.phone_number,
+  });
+}
+
+/**
  * DELETE /api/allowed-numbers/:phone -> elimina un número autorizado
  */
 function removeAllowedNumber(req, res) {
@@ -136,5 +183,6 @@ module.exports = {
   getStatusSnapshot,
   listAllowedNumbers,
   addAllowedNumber,
+  updateAllowedNumber,
   removeAllowedNumber,
 };

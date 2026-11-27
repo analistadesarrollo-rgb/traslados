@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { renderScheduleNew, renderSchedules } = require('../src/views');
+const { renderScheduleNew, renderSchedules, renderNumbers } = require('../src/views');
 
 const admin = { username: 'admin', role: 'admin' };
 
@@ -24,4 +24,14 @@ test('renderSchedules incluye selector de calendario y de hora al editar', () =>
   assert.match(html, /TransferPicker\.date\(document\.getElementById\('e-date'\)\)/);
   assert.match(html, /TransferPicker\.time\(document\.getElementById\('e-time'\)\)/);
   assert.match(html, /syncEditMin\(\)/);
+});
+
+test('renderNumbers incluye controles de edición inline y petición PATCH', () => {
+  const html = renderNumbers(admin);
+  assert.match(html, /onclick="openEdit\(/);
+  assert.match(html, /id="n-edit-box"/);
+  assert.match(html, /id="ne-phone"/);
+  assert.match(html, /id="ne-label"/);
+  assert.match(html, /fetch\('\/api\/allowed-numbers\/'\s*\+\s*encodeURIComponent\(originalPhone\)/);
+  assert.match(html, /method:\s*'PATCH'/);
 });

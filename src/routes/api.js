@@ -5,6 +5,7 @@ const auth = require('../auth');
 const controller = require('../controllers/dashboardController');
 const usersController = require('../controllers/usersController');
 const schedulesController = require('../controllers/schedulesController');
+const superflexController = require('../controllers/superflexController');
 const repo = require('../database/repository');
 
 /**
@@ -75,6 +76,10 @@ router.get('/allowed-numbers/debug', requireAuth, requireRole('admin'), (req, re
 router.get('/users', requireAuth, requireRole('admin'), usersController.listUsers);
 router.post('/users', requireAuth, requireRole('admin'), usersController.createUser);
 router.patch('/users/:id', requireAuth, requireRole('admin'), usersController.updateUser);
+
+// SuperFlex / Papelería (solo admin)
+router.get('/superflex/macs', requireAuth, requireRole('admin'), superflexController.listMacs);
+router.get('/papeleria', requireAuth, requireRole('admin'), superflexController.listHistory);
 
 // Programación de traslados (admin y scheduler)
 router.get('/schedules', requireAuth, schedulesController.listSchedules);

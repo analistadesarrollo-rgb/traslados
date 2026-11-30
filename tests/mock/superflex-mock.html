@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>SuperFlex Mock</title>
+<style>
+  body { font-family: sans-serif; margin: 20px; }
+  .hidden { display: none; }
+  table { border-collapse: collapse; margin-top: 10px; }
+  th, td { border: 1px solid #ccc; padding: 6px 10px; }
+  tr.selected { background: #dbeafe; }
+  .ui-messages-error { color: #b91c1c; margin-top: 8px; }
+  .alert-success { color: #15803d; margin-top: 8px; }
+</style>
+</head>
+<body>
+  <div id="view-login">
+    <h1>SuperFlex Login</h1>
+    <input id="username" type="text" placeholder="Usuario">
+    <input id="password" type="password" placeholder="Contraseña">
+    <button id="btnLogin" type="button" onclick="doLogin()">Ingresar</button>
+    <div id="login-error" class="ui-messages-error"></div>
+  </div>
+
+  <div id="view-app" class="hidden">
+    <nav class="layout-menu">
+      <a href="#" onclick="toggleMenu('m-prod')">Producto-servicio</a>
+      <div id="m-prod" class="hidden">
+        <a href="#" onclick="toggleMenu('m-pap')">Administración De Papelería</a>
+        <div id="m-pap" class="hidden">
+          <a href="#" onclick="openAssignView()">5-asignar Papelería</a>
+        </div>
+      </div>
+    </nav>
+
+    <div id="view-assign" class="hidden">
+      <h2>5-asignar Papelería</h2>
+      <button id="btnCrear" type="button" onclick="openCreateForm()">Crear</button>
+
+      <div id="create-form" class="hidden">
+        <div>
+          <label>Tipo movimientos (*)</label>
+          <select id="tipoMovimiento">
+            <option value="">-- Seleccione --</option>
+            <option value="OFICINA - USUARIO">OFICINA - USUARIO</option>
+            <option value="USUARIO - OFICINA">USUARIO - OFICINA</option>
+          </select>
+        </div>
+        <div>
+          <label>Destino (*)</label>
+          <input id="destino" type="text" onkeydown="if(event.key==='Enter'){searchDestino();}">
+        </div>
+
+        <div id="sec-available" class="hidden">
+          <h3>Listado Papelería Disponible</h3>
+          <table id="tblPapeleriaDisponible">
+            <thead>
+              <tr>
+                <th>Fecha ingreso</th>
+                <th>Fecha asignación</th>
+                <th>Tipo de papelería</th>
+                <th>Unidad de medida</th>
+                <th>Cantidad</th>
+                <th>Serie Alf</th>
+                <th>Número inicial</th>
+                <th>Número final</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+
+        <div id="sec-datos" class="hidden">
+          <h3>Datos de asignación de Papelería Disponible</h3>
+          <div>
+            <label>Unidad de medida (*)</label>
+            <select id="unidadMedida">
+              <option value="ROLLO">ROLLO</option>
+              <option value="CAJA">CAJA</option>
+              <option value="PAQUETE">PAQUETE</option>
+            </select>
+          </div>
+          <div>
+            <label>Cantidad (*)</label>
+            <input id="cantidad" type="text" onblur="window.__blurred=true;">
+          </div>
+          <button id="btnAdicionar" type="button" onclick="addRow()">Adicionar</button>
+
+          <table id="tblPapeleriaAsignada">
+            <thead>
+              <tr><th>Tipo</th><th>Unidad</th><th>Cantidad</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+
+          <button id="btnGuardar" type="button" onclick="saveAssignment()">Guardar</button>
+        </div>
+      </div>
+
+      <div id="page-messages"></div>
+    </div>
+  </div>
+
+<script>
+const SCENARIOS = {
+  '38668841': [
+    { fecha: '30/11/2026', fechaAsig: '', tipo: 'SISTEMATIZADA', unidad: 'ROLLO', cantidad: '191', serie: 'G1S', ini: '0005204501', fin: '0005300000' }
+  ],
+  '44556677': [
+    { fecha: '30/11/2026', fechaAsig: '', tipo: 'SISTEMATIZADA', unidad: 'CAJA', cantidad: '10', serie: 'C2K', ini: '0001000001', fin: '0001010000' }
+  ],
+  '88888888': [
+    { fecha: '30/11/2026', fechaAsig: '', tipo: 'ESPECIAL', unidad: 'PAQUETE', cantidad: '5', serie: 'P9', ini: '0000000001', fin: '0000000050' }
+  ],
+  '77777777': []
+};
+
+let selectedRecord = null;
+
+function doLogin() {
+  const u = document.getElementById('username').value.trim();
+  const p = document.getElementById('password').value.trim();
+  if (u === '123456' && p === 'secret') {
+    document.getElementById('view-login').classList.add('hidden');
+    document.getElementById('view-app').classList.remove('hidden');
+  } else {
+    document.getElementById('login-error').textContent = 'Credenciales inválidas';
+  }
+}
+
+function toggleMenu(id) {
+  document.getElementById(id).classList.toggle('hidden');
+}
+
+function openAssignView() {
+  document.getElementById('view-assign').classList.remove('hidden');
+}
+
+function openCreateForm() {
+  document.getElementById('create-form').classList.remove('hidden');
+  document.getElementById('page-messages').innerHTML = '';
+}
+
+function searchDestino() {
+  const doc = document.getElementById('destino').value.trim();
+  const msgEl = document.getElementById('page-messages');
+  msgEl.innerHTML = '';
+  if (!(doc in SCENARIOS)) {
+    document.getElementById('sec-available').classList.add('hidden');
+    msgEl.innerHTML = '<div class="ui-messages-error">El documento no existe en SuperFlex</div>';
+    return;
+  }
+  const rows = SCENARIOS[doc];
+  document.getElementById('sec-available').classList.remove('hidden');
+  const tbody = document.querySelector('#tblPapeleriaDisponible tbody');
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="8">No hay papelería disponible</td></tr>';
+    return;
+  }
+  tbody.innerHTML = rows.map((r, i) =>
+    `<tr onclick="selectAvailable(${i})">
+      <td>${r.fecha}</td><td>${r.fechaAsig}</td><td>${r.tipo}</td>
+      <td>${r.unidad}</td><td>${r.cantidad}</td><td>${r.serie}</td>
+      <td>${r.ini}</td><td>${r.fin}</td>
+    </tr>`
+  ).join('');
+  window.__currentRows = rows;
+}
+
+function selectAvailable(idx) {
+  const r = window.__currentRows[idx];
+  selectedRecord = r;
+  document.querySelectorAll('#tblPapeleriaDisponible tbody tr').forEach((tr, i) => {
+    tr.classList.toggle('selected', i === idx);
+  });
+  document.getElementById('sec-datos').classList.remove('hidden');
+  document.getElementById('unidadMedida').value = r.unidad;
+  document.getElementById('cantidad').value = '';
+}
+
+function addRow() {
+  const unit = document.getElementById('unidadMedida').value;
+  const qty = document.getElementById('cantidad').value.trim();
+  if (!qty) return;
+  const tbody = document.querySelector('#tblPapeleriaAsignada tbody');
+  tbody.innerHTML += `<tr><td>${selectedRecord.tipo}</td><td>${unit}</td><td>${qty}</td></tr>`;
+}
+
+function saveAssignment() {
+  const rows = document.querySelectorAll('#tblPapeleriaAsignada tbody tr');
+  if (!rows.length) return;
+  document.getElementById('page-messages').innerHTML =
+    '<div class="alert-success">La asignación fue realizada correctamente</div>';
+}
+</script>
+</body>
+</html>

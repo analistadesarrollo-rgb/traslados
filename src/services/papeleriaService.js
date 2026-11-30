@@ -1,0 +1,402 @@
+'use strict';
+
+const { Mutex } = require('async-mutex');
+const repo = require('../database/repository');
+const logger = require('../logger').child('papeleriaService');
+const validation = require('./papeleriaValidation');
+const superflexClient = require('./superflexClient');
+
+/**
+ * Servicio de orquestación para solicitudes de "asignar papeleria" desde WhatsApp.
+ *
+ * Responsabilidades:
+ *  - Idempotencia por message_id (no procesa ni asigna dos veces el mismo mensaje).
+ *  - Validación de autorización en `allowed_numbers`.
+ *  - Identificación de empresa (SERVIRED / MULTIRED) por etiqueta del panel o
+ *    nombre del contacto en WhatsApp.
+ *  - Serialización de solicitudes por empresa (mutex independiente para SERVIRED
+ *    y MULTIRED, permitiendo ejecución paralela entre empresas sin mezclar sesiones).
+ *  - Trazabilidad completa en `papeleria_requests` y notificación por WhatsApp.
+ */
+
+const STATUS = {
+  PENDING: 'PENDING',
+  PROCESSING: 'PROCESSING',
+  SUCCESS: 'SUCCESS',
+  FAILED: 'FAILED',
+};
+
+const companyMutexes = {
+  SERVIRED: new Mutex(),
+  MULTIRED: new Mutex(),
+};
+
+function getCompanyMutex(company) {
+  const key = String(company || '').toUpperCase();
+  if (!companyMutexes[key]) {
+    companyMutexes[key] = new Mutex();
+  }
+  return companyMutexes[key];
+}
+
+function buildProcessingReply(company, document) {
+  return [
+    'Procesando asignación de papelería...',
+    '',
+    `Empresa: ${company}`,
+    `Documento: ${document}`,
+    'Cantidad: 5 ROLLOS',
+  ].join('\n');
+}
+
+function buildFormatErrorReply(reason) {
+  return [
+    '⚠️ Formato incorrecto para asignación de papelería.',
+    '',
+    'Utilice:',
+    'asignar papeleria',
+    'DOCUMENTO',
+    '',
+    `(Detalle: ${reason})`,
+  ].join('\n');
+}
+
+function buildCompanyNotIdentifiedReply(reason) {
+  if (reason === 'ambiguous') {
+    return [
+      '❌ No fue posible determinar a qué empresa corresponde la solicitud (se detectaron referencias a SERVIRED y MULTIRED).',
+      '',
+      'Por favor verifica la etiqueta del contacto antes de reintentar.',
+    ].join('\n');
+  }
+  return [
+    '❌ No fue posible determinar a qué empresa corresponde la solicitud (SERVIRED o MULTIRED).',
+    '',
+    'Por favor verifica que el contacto tenga identificada la empresa en su etiqueta.',
+  ].join('\n');
+}
+
+function buildSuccessReply(data) {
+  const lines = [
+    '✅ Asignación de papelería realizada correctamente.',
+    '',
+    `Empresa: ${data.company}`,
+    `Documento: ${data.document}`,
+    `Asignado: ${data.quantityAssigned || 5} ROLLOS`,
+  ];
+  if (data.unitDetected) {
+    lines.push(`Unidad origen: ${data.unitDetected}`);
+  }
+  if (data.serieAlf) {
+    lines.push(`Serie: ${data.serieAlf}`);
+  }
+  if (data.numeroInicial && data.numeroFinal) {
+    lines.push(`Rango: ${data.numeroInicial} - ${data.numeroFinal}`);
+  }
+  return lines.join('\n');
+}
+
+function buildFailureReply({ company, document, errorCode, error }) {
+  const lines = ['❌ No fue posible realizar la asignación de papelería.', ''];
+  if (company) lines.push(`Empresa: ${company}`);
+  if (document) lines.push(`Documento: ${document}`);
+  lines.push('');
+  switch (errorCode) {
+    case 'DOCUMENT_NOT_FOUND':
+      lines.push(`Motivo: El documento ${document} no existe o no fue encontrado en SuperFlex.`);
+      break;
+    case 'NO_PAPER_AVAILABLE':
+      lines.push('Motivo: No hay papelería disponible para realizar la asignación.');
+      break;
+    case 'UNSUPPORTED_UNIT':
+      lines.push(
+        `Motivo: ${error || 'El registro disponible tiene una unidad de medida no soportada (solo se admite ROLLO o CAJA) y requiere revisión.'}`
+      );
+      break;
+    case 'LOGIN_FAILED':
+    case 'SESSION_EXPIRED':
+      lines.push(
+        `Motivo: ${error || 'No fue posible iniciar o mantener la sesión en SuperFlex.'}`
+      );
+      break;
+    case 'TRAY_UNAVAILABLE':
+      lines.push(
+        'Motivo: El agente local (superflex-tray-icon / MAC) no está disponible para la empresa.'
+      );
+      break;
+    default:
+      lines.push(`Motivo: ${error || 'Error inesperado durante el procedimiento en SuperFlex.'}`);
+      break;
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Procesa una solicitud entrante de asignación de papelería.
+ *
+ * @param {object} ctx
+ * @param {string} ctx.messageId
+ * @param {string} ctx.phoneNumber
+ * @param {string} ctx.chatId
+ * @param {string} ctx.rawMessage
+ * @param {object} [ctx.contactInfo]
+ * @param {function(string):Promise<void>} [ctx.sendReply]
+ * @param {object} [ctx.client]  Inyectable para tests (por defecto superflexClient)
+ * @returns {Promise<{type:string, text:string, requestId?:number, completionPromise?:Promise<object>}>}
+ */
+async function handleIncoming(ctx) {
+  const {
+    messageId,
+    phoneNumber,
+    rawMessage,
+    contactInfo = {},
+    sendReply = async () => {},
+    client = superflexClient,
+  } = ctx;
+
+  logger.info('Solicitud de papelería recibida', { messageId, phoneNumber });
+
+  // 1) Idempotencia por message_id
+  const existing = repo.findPapeleriaRequestByMessageId(messageId);
+  if (existing) {
+    logger.info('Mensaje duplicado de papelería ignorado', {
+      messageId,
+      requestId: existing.id,
+      status: existing.status,
+    });
+    if (existing.status === STATUS.SUCCESS) {
+      return {
+        type: 'duplicate-success',
+        text: 'Este mensaje ya fue procesado (asignación de papelería duplicada).',
+        requestId: existing.id,
+      };
+    }
+    return {
+      type: 'duplicate',
+      text: 'Este mensaje ya fue recibido y está siendo procesado.',
+      requestId: existing.id,
+    };
+  }
+
+  // 2) Parseo del documento
+  const parsed = validation.parsePapeleriaCommand(rawMessage);
+  if (!parsed.ok) {
+    logger.warn('Formato inválido en solicitud de papelería', {
+      messageId,
+      error: parsed.error,
+    });
+    const requestId = repo.createPapeleriaRequest({
+      message_id: messageId,
+      phone_number: phoneNumber,
+      status: STATUS.FAILED,
+      error_code: 'INVALID_FORMAT',
+      error_message: parsed.error,
+      raw_message: rawMessage,
+    });
+    return {
+      type: 'format-error',
+      text: buildFormatErrorReply(parsed.error),
+      requestId,
+    };
+  }
+
+  // 3) Verificar número autorizado
+  if (!repo.isAllowedNumber(phoneNumber)) {
+    logger.warn('Número no autorizado para papelería', {
+      messageId,
+      phoneNumber,
+      normalizedPhone: repo.normalizePhoneKey(phoneNumber),
+    });
+    const requestId = repo.createPapeleriaRequest({
+      message_id: messageId,
+      phone_number: phoneNumber,
+      document: parsed.document,
+      status: STATUS.FAILED,
+      error_code: 'UNAUTHORIZED',
+      error_message: 'Número no autorizado',
+      raw_message: rawMessage,
+    });
+    return {
+      type: 'unauthorized',
+      text: 'No estás autorizado para realizar esta petición de asignación de papelería.',
+      requestId,
+    };
+  }
+
+  // 4) Identificar empresa desde etiqueta del panel o nombre del contacto WhatsApp
+  const allowedLabel = repo.getNumberLabel(phoneNumber);
+  const companyRes = validation.resolveCompany({
+    allowedLabel,
+    contactName: contactInfo.contactName,
+    shortName: contactInfo.shortName,
+    pushName: contactInfo.pushName,
+  });
+
+  if (!companyRes.ok) {
+    logger.warn('No se pudo determinar la empresa para papelería', {
+      messageId,
+      phoneNumber,
+      reason: companyRes.reason,
+      label: companyRes.label || null,
+    });
+    const errorMsg =
+      companyRes.reason === 'ambiguous'
+        ? 'Etiqueta ambigua (contiene SERVIRED y MULTIRED)'
+        : 'No fue posible determinar si pertenece a SERVIRED o MULTIRED';
+    const requestId = repo.createPapeleriaRequest({
+      message_id: messageId,
+      phone_number: phoneNumber,
+      contact_label: companyRes.label || allowedLabel || null,
+      document: parsed.document,
+      status: STATUS.FAILED,
+      error_code: 'COMPANY_NOT_IDENTIFIED',
+      error_message: errorMsg,
+      raw_message: rawMessage,
+    });
+    return {
+      type: 'company-not-identified',
+      text: buildCompanyNotIdentifiedReply(companyRes.reason),
+      requestId,
+    };
+  }
+
+  const company = companyRes.company;
+
+  // 5) Registrar solicitud PENDING
+  const requestId = repo.createPapeleriaRequest({
+    message_id: messageId,
+    phone_number: phoneNumber,
+    contact_label: companyRes.matchedLabel,
+    company,
+    document: parsed.document,
+    status: STATUS.PENDING,
+    raw_message: rawMessage,
+  });
+  logger.info('Solicitud de papelería registrada', {
+    requestId,
+    company,
+    document: parsed.document,
+    source: companyRes.source,
+  });
+
+  // 6) Ejecutar en el mutex de la empresa (asíncrono para responder inmediato al usuario)
+  const mutex = getCompanyMutex(company);
+  const completionPromise = mutex.runExclusive(async () => {
+    repo.updatePapeleriaRequest(requestId, {
+      status: STATUS.PROCESSING,
+      started_at: new Date().toISOString(),
+    });
+
+    let result;
+    try {
+      result = await client.assignPapeleria(company, {
+        document: parsed.document,
+        requestId,
+        messageId,
+      });
+    } catch (err) {
+      result = {
+        ok: false,
+        errorCode: 'UNEXPECTED',
+        error: err.message || String(err),
+      };
+    }
+
+    const completedAt = new Date().toISOString();
+    if (result && result.ok) {
+      const paper = result.paper || {};
+      repo.updatePapeleriaRequest(requestId, {
+        status: STATUS.SUCCESS,
+        unit_detected: paper.unitDetected || null,
+        quantity_assigned: paper.quantityAssigned || 5,
+        serie_alf: paper.serieAlf || null,
+        numero_inicial: paper.numeroInicial || null,
+        numero_final: paper.numeroFinal || null,
+        worker_mac: result.mac || null,
+        completed_at: completedAt,
+        error_code: null,
+        error_message: null,
+      });
+      logger.info('Asignación de papelería completada', {
+        requestId,
+        company,
+        document: parsed.document,
+        mac: result.mac || null,
+        unitDetected: paper.unitDetected || null,
+      });
+      const reply = buildSuccessReply({
+        company,
+        document: parsed.document,
+        unitDetected: paper.unitDetected,
+        quantityAssigned: paper.quantityAssigned || 5,
+        serieAlf: paper.serieAlf,
+        numeroInicial: paper.numeroInicial,
+        numeroFinal: paper.numeroFinal,
+      });
+      await safeSendReply(sendReply, reply, requestId);
+      return { ok: true, requestId, result };
+    }
+
+    const errorCode = (result && result.errorCode) || 'UNEXPECTED';
+    const errorMessage = (result && result.error) || 'Error desconocido';
+    repo.updatePapeleriaRequest(requestId, {
+      status: STATUS.FAILED,
+      worker_mac: (result && result.mac) || null,
+      completed_at: completedAt,
+      error_code: errorCode,
+      error_message: errorMessage,
+    });
+    logger.warn('Asignación de papelería fallida', {
+      requestId,
+      company,
+      document: parsed.document,
+      errorCode,
+      error: errorMessage,
+    });
+    const reply = buildFailureReply({
+      company,
+      document: parsed.document,
+      errorCode,
+      error: errorMessage,
+    });
+    await safeSendReply(sendReply, reply, requestId);
+    return { ok: false, requestId, errorCode, error: errorMessage };
+  });
+
+  // Evitar UnhandledRejection si el caller no espera completionPromise
+  completionPromise.catch((err) => {
+    logger.error('Error no capturado en ejecución de papelería', {
+      requestId,
+      error: err.message,
+    });
+  });
+
+  return {
+    type: 'processing',
+    text: buildProcessingReply(company, parsed.document),
+    requestId,
+    company,
+    completionPromise,
+  };
+}
+
+async function safeSendReply(sendReply, text, requestId) {
+  try {
+    await sendReply(text);
+  } catch (err) {
+    logger.error('Error enviando respuesta de papelería por WhatsApp', {
+      requestId,
+      error: err.message,
+    });
+  }
+}
+
+module.exports = {
+  STATUS,
+  handleIncoming,
+  buildProcessingReply,
+  buildFormatErrorReply,
+  buildCompanyNotIdentifiedReply,
+  buildSuccessReply,
+  buildFailureReply,
+};

@@ -24,6 +24,7 @@ function navLinks(active, auth) {
     links.push(['/history', 'hist', 'Historial']);
     links.push(['/numbers', 'numbers', 'Números autorizados']);
     links.push(['/users', 'users', 'Usuarios']);
+    links.push(['/superflex', 'superflex', 'SuperFlex / Papelería']);
   }
   links.push(['/schedules/new', 'schednew', 'Programar traslado']);
   links.push(['/schedules', 'sched', isAdmin ? 'Programaciones' : 'Mis programaciones']);
@@ -146,6 +147,14 @@ function renderDashboard(auth) {
   </div>
 
   <div class="section">
+    <h2>Direcciones MAC SuperFlex</h2>
+    <p class="muted" id="sf-macs-note">Consultando entornos...</p>
+    <table id="tbl-sf-macs"><thead><tr>
+      <th>Empresa</th><th>Dirección MAC</th><th>TrayIcon</th><th>Sesión SuperFlex</th>
+    </tr></thead><tbody><tr><td colspan="4" class="muted">cargando...</td></tr></tbody></table>
+  </div>
+
+  <div class="section">
     <h2>Errores recientes</h2>
     <ul id="errors"><li class="muted">cargando...</li></ul>
   </div>
@@ -191,8 +200,32 @@ function renderDashboard(auth) {
           }
         }
       }catch(_){}
+
+      // Direcciones MAC SuperFlex por empresa
+      try{
+        const macRes = await fetch('/api/superflex/macs');
+        if(macRes.ok){
+          const md = await macRes.json();
+          const note = document.getElementById('sf-macs-note');
+          if(note){
+            note.innerHTML = md.macsDistinct
+              ? '<span class="status ok">MACs independientes verificadas</span>'
+              : '<span class="status warn">Pendiente verificar MACs distintas en ambos entornos</span>';
+          }
+          const tb = document.querySelector('#tbl-sf-macs tbody');
+          if(tb && Array.isArray(md.items)){
+            tb.innerHTML = md.items.map(it => \`<tr>
+              <td><strong>\${esc(it.company)}</strong></td>
+              <td><code>\${esc(it.mac || 'No disponible')}</code></td>
+              <td>\${it.trayReachable ? '<span class="status ok">Activo</span>' : '<span class="status bad">Sin conexión</span>'}</td>
+              <td>\${it.sessionActive ? '<span class="status ok">Activa</span>' : '<span class="status warn">En espera / Login</span>'}</td>
+            </tr>\`).join('');
+          }
+        }
+      }catch(_){}
     }catch(e){ document.getElementById('wa-status').textContent = 'API no disponible: '+e.message; }
   }
+  function esc(v){ return String(v==null?'':v).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   refresh(); setInterval(refresh, 5000);
   </script>`;
   return layout('Dashboard', body, 'dash', auth);
@@ -791,6 +824,116 @@ function renderLogin(error) {
 </html>`;
 }
 
+function renderSuperflex(auth) {
+  const body = `
+  <h1>SuperFlex · Direcciones MAC y Papelería</h1>
+  <p class="muted">Consulta las direcciones MAC reales reportadas por <code>superflex-tray-icon.jar</code> en cada contenedor independiente y el historial de asignaciones de papelería.</p>
+
+  <div class="section">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px">
+      <h2 style="margin:0">Direcciones MAC configuradas por empresa</h2>
+      <div style="display:flex;gap:10px;align-items:center">
+        <span id="mac-distinct-badge" class="muted">Verificando...</span>
+        <button class="btn secondary small" onclick="loadMacs()">Actualizar MACs</button>
+      </div>
+    </div>
+    <table id="tbl-macs"><thead><tr>
+      <th>Empresa</th><th>Dirección MAC</th><th>Usuario</th><th>TrayIcon (9494)</th><th>Sesión SuperFlex</th><th>Detalle</th>
+    </tr></thead><tbody><tr><td colspan="6" class="muted">cargando...</td></tr></tbody></table>
+  </div>
+
+  <div class="section">
+    <h2>Historial de asignaciones de papelería</h2>
+    <div class="filters">
+      <select id="p-company">
+        <option value="">Todas las empresas</option>
+        <option value="SERVIRED">SERVIRED</option>
+        <option value="MULTIRED">MULTIRED</option>
+      </select>
+      <select id="p-status">
+        <option value="">Todos los estados</option>
+        <option value="SUCCESS">Exitoso</option>
+        <option value="FAILED">Fallido</option>
+        <option value="PROCESSING">En proceso</option>
+        <option value="PENDING">Pendiente</option>
+      </select>
+      <input id="p-doc" placeholder="Documento">
+      <button class="btn" onclick="loadHistory()">Filtrar</button>
+    </div>
+    <table id="tbl-pap"><thead><tr>
+      <th>Fecha</th><th>Empresa</th><th>Solicitante</th><th>Documento</th><th>Unidad / Cant.</th><th>MAC</th><th>Estado</th><th>Detalle / Error</th>
+    </tr></thead><tbody><tr><td colspan="8" class="muted">cargando...</td></tr></tbody></table>
+    <p class="muted" id="p-count"></p>
+  </div>
+
+  <script>
+  function esc(v){ return String(v==null?'':v).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  async function loadMacs(){
+    try{
+      const r = await fetch('/api/superflex/macs'); if(!r.ok) throw new Error(r.status);
+      const d = await r.json();
+      const badge = document.getElementById('mac-distinct-badge');
+      badge.innerHTML = d.macsDistinct
+        ? '<span class="status ok">MACs diferentes y activas</span>'
+        : '<span class="status warn">MACs no verificadas o iguales</span>';
+      const tb = document.querySelector('#tbl-macs tbody');
+      tb.innerHTML = (d.items || []).map(it => \`<tr>
+        <td><strong>\${esc(it.company)}</strong></td>
+        <td><code>\${esc(it.mac || 'No disponible')}</code></td>
+        <td>\${esc(it.user || '-')}</td>
+        <td>\${it.trayReachable ? '<span class="status ok">Activo</span>' : '<span class="status bad">Desconectado</span>'}</td>
+        <td>\${it.sessionActive ? '<span class="status ok">Activa</span>' : '<span class="status warn">En espera / Login</span>'}</td>
+        <td class="muted">\${esc(it.error || 'OK')}</td>
+      </tr>\`).join('');
+    }catch(e){
+      document.querySelector('#tbl-macs tbody').innerHTML = '<tr><td colspan="6">Error: '+esc(e.message)+'</td></tr>';
+    }
+  }
+  async function loadHistory(){
+    const qs = new URLSearchParams();
+    const company = document.getElementById('p-company').value;
+    const status = document.getElementById('p-status').value;
+    const doc = document.getElementById('p-doc').value.trim();
+    if(company) qs.set('company', company);
+    if(status) qs.set('status', status);
+    if(doc) qs.set('document', doc);
+    qs.set('limit', '100');
+    try{
+      const r = await fetch('/api/papeleria?'+qs); if(!r.ok) throw new Error(r.status);
+      const d = await r.json();
+      const tb = document.querySelector('#tbl-pap tbody');
+      if(!d.items.length){
+        tb.innerHTML = '<tr><td colspan="8" class="muted">Sin registros</td></tr>';
+        document.getElementById('p-count').textContent = '';
+        return;
+      }
+      tb.innerHTML = d.items.map(x => {
+        const badge = x.status==='SUCCESS'?'badge-o' : x.status==='FAILED'?'badge-f' : x.status==='PROCESSING'?'badge-p':'badge-s';
+        const qty = x.quantity_assigned ? (esc(x.unit_detected || 'ROLLO') + ' -> ' + esc(x.quantity_assigned) + ' ROLLOS') : '-';
+        const detail = x.status === 'FAILED' ? (x.error_message || x.error_code || 'Error') : (x.serie_alf ? ('Serie ' + x.serie_alf + ' (' + (x.numero_inicial||'') + '-' + (x.numero_final||'') + ')') : 'OK');
+        return \`<tr>
+          <td>\${esc((x.created_at||'').replace('T',' '))}</td>
+          <td><strong>\${esc(x.company||'-')}</strong></td>
+          <td>\${esc(x.caller_label||'-')}</td>
+          <td>\${esc(x.document||'-')}</td>
+          <td>\${qty}</td>
+          <td><code>\${esc(x.worker_mac||'-')}</code></td>
+          <td><span class="\${badge}">\${esc(x.status)}</span></td>
+          <td class="muted">\${esc(detail)}</td>
+        </tr>\`;
+      }).join('');
+      document.getElementById('p-count').textContent = d.total + ' registro(s)';
+    }catch(e){
+      document.querySelector('#tbl-pap tbody').innerHTML = '<tr><td colspan="8">Error: '+esc(e.message)+'</td></tr>';
+    }
+  }
+  loadMacs(); loadHistory();
+  setInterval(loadMacs, 10000);
+  setInterval(loadHistory, 10000);
+  </script>`;
+  return layout('SuperFlex y Papelería', body, 'superflex', auth);
+}
+
 module.exports = {
   renderDashboard,
   renderHistory,
@@ -799,6 +942,7 @@ module.exports = {
   renderUsers,
   renderSchedules,
   renderScheduleNew,
+  renderSuperflex,
   renderLogin,
   layout,
 };

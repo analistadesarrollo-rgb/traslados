@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { renderScheduleNew, renderSchedules, renderNumbers } = require('../src/views');
+const { renderScheduleNew, renderSchedules, renderNumbers, renderDashboard, renderSuperflex } = require('../src/views');
 
 const admin = { username: 'admin', role: 'admin' };
 
@@ -34,4 +34,18 @@ test('renderNumbers incluye controles de edición inline y petición PATCH', () 
   assert.match(html, /id="ne-label"/);
   assert.match(html, /fetch\('\/api\/allowed-numbers\/'\s*\+\s*encodeURIComponent\(originalPhone\)/);
   assert.match(html, /method:\s*'PATCH'/);
+});
+
+test('renderDashboard y renderSuperflex muestran direcciones MAC e historial de papelería', () => {
+  const dash = renderDashboard(admin);
+  assert.match(dash, /Direcciones MAC SuperFlex/);
+  assert.match(dash, /id="tbl-sf-macs"/);
+  assert.match(dash, /\/api\/superflex\/macs/);
+
+  const sf = renderSuperflex(admin);
+  assert.match(sf, /Direcciones MAC configuradas por empresa/);
+  assert.match(sf, /id="tbl-macs"/);
+  assert.match(sf, /id="tbl-pap"/);
+  assert.match(sf, /\/api\/superflex\/macs/);
+  assert.match(sf, /\/api\/papeleria/);
 });

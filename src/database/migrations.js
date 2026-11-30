@@ -189,6 +189,45 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 4,
+    name: 'create papeleria_requests',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS papeleria_requests (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          message_id TEXT NOT NULL,
+          phone_number TEXT NOT NULL,
+          contact_label TEXT,
+          company TEXT,
+          document TEXT,
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          unit_detected TEXT,
+          quantity_assigned INTEGER,
+          serie_alf TEXT,
+          numero_inicial TEXT,
+          numero_final TEXT,
+          worker_mac TEXT,
+          started_at TEXT,
+          completed_at TEXT,
+          error_code TEXT,
+          error_message TEXT,
+          raw_message TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_papeleria_message_id
+          ON papeleria_requests (message_id);
+        CREATE INDEX IF NOT EXISTS idx_papeleria_company
+          ON papeleria_requests (company);
+        CREATE INDEX IF NOT EXISTS idx_papeleria_status
+          ON papeleria_requests (status);
+        CREATE INDEX IF NOT EXISTS idx_papeleria_document
+          ON papeleria_requests (document);
+      `);
+    },
+  },
 ];
 
 /**

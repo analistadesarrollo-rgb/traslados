@@ -12,6 +12,54 @@ services:
       - ./logs:/app/logs
     environment:
       - TZ=America/Bogota
+      - SUPERFLEX_SERVIRED_URL=http://superflex-servired:3001
+      - SUPERFLEX_MULTIRED_URL=http://superflex-multired:3002
+    networks:
+      - red-gane-int
+
+  superflex-servired:
+    build:
+      context: .
+      dockerfile: Dockerfile.superflex
+    container_name: superflex-servired
+    restart: always
+    mac_address: "${SUPERFLEX_SERVIRED_MAC:-02:42:ac:19:01:01}"
+    env_file:
+      - .env
+    volumes:
+      - ./data/superflex-servired:/app/data/superflex-session
+      - ./logs:/app/logs
+      - ./screenshots:/app/screenshots
+    environment:
+      - TZ=America/Bogota
+      - SUPERFLEX_COMPANY=SERVIRED
+      - SUPERFLEX_WORKER_PORT=3001
+      - SUPERFLEX_USER=${SUPERFLEX_SERVIRED_USER:-123456}
+      - SUPERFLEX_PASSWORD=${SUPERFLEX_SERVIRED_PASSWORD:-}
+      - SUPERFLEX_PROFILE_DIR=/app/data/superflex-session
+    networks:
+      - red-gane-int
+
+  superflex-multired:
+    build:
+      context: .
+      dockerfile: Dockerfile.superflex
+    container_name: superflex-multired
+    restart: always
+    mac_address: "${SUPERFLEX_MULTIRED_MAC:-02:42:ac:19:02:02}"
+    env_file:
+      - .env
+    volumes:
+      - ./data/superflex-multired:/app/data/superflex-session
+      - ./logs:/app/logs
+      - ./screenshots:/app/screenshots
+    environment:
+      - TZ=America/Bogota
+      - SUPERFLEX_COMPANY=MULTIRED
+      - SUPERFLEX_WORKER_PORT=3002
+      - SUPERFLEX_USER=${SUPERFLEX_MULTIRED_USER:-1234567}
+      - SUPERFLEX_PASSWORD=${SUPERFLEX_MULTIRED_PASSWORD:-}
+      - SUPERFLEX_PROFILE_DIR=/app/data/superflex-session
     networks:
       - red-gane-int
 

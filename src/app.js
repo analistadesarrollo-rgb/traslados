@@ -14,6 +14,7 @@ const {
   renderUsers,
   renderSchedules,
   renderScheduleNew,
+  renderSuperflex,
 } = require('./views');
 
 function checkSession(req, res, next) {
@@ -111,6 +112,9 @@ function createApp() {
   });
   app.get('/users', requirePageRole('admin'), (req, res) => {
     res.send(renderUsers(req.auth));
+  });
+  app.get('/superflex', requirePageRole('admin'), (req, res) => {
+    res.send(renderSuperflex(req.auth));
   });
 
   // Programación de traslados (admin y scheduler)

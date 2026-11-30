@@ -1,6 +1,8 @@
 'use strict';
 
 const transferService = require('../services/transferService');
+const papeleriaValidation = require('../services/papeleriaValidation');
+const papeleriaService = require('../services/papeleriaService');
 const logger = require('../logger').child('whatsapp.handler');
 
 /**
@@ -78,23 +80,56 @@ async function handleIncomingMessage(msg, waClient, state) {
   const phoneNumber = await resolvePhoneNumber(msg);
   const chatId = msg.from;
 
-  // Log detallado para diagnosticar resolución de número
+  let contact = null;
   try {
-    const contact = await msg.getContact();
+    contact = await msg.getContact();
     logger.info('Contacto resuelto', {
       messageId,
       phoneNumber,
       chatId,
       contactNumber: contact ? contact.number : null,
       contactId: contact && contact.id ? contact.id._serialized : null,
-      pushName: contact ? contact.pushName : null,
+      pushName: contact ? contact.pushname || contact.pushName : null,
+      contactName: contact ? contact.name || null : null,
       isLid: String(phoneNumber).includes('@lid') || String(chatId).includes('@lid'),
     });
   } catch (_) {
     logger.info('Datos de mensaje', { messageId, phoneNumber, chatId });
   }
 
-  // Respuesta inmediata
+  // Nueva ruta: asignación automática de papelería en SuperFlex
+  if (papeleriaValidation.isPapeleriaCommand(msg.body)) {
+    const contactInfo = {
+      contactName: contact ? contact.name || '' : '',
+      shortName: contact ? contact.shortName || '' : '',
+      pushName: contact ? contact.pushname || contact.pushName || '' : '',
+    };
+    const papResult = await papeleriaService.handleIncoming({
+      messageId,
+      phoneNumber,
+      chatId,
+      rawMessage: msg.body,
+      contactInfo,
+      sendReply: async (replyText) => {
+        await waClient.sendMessage(chatId, replyText);
+      },
+    });
+    try {
+      await waClient.sendMessage(chatId, papResult.text);
+      logger.info('Respuesta inmediata de papelería enviada', {
+        messageId,
+        type: papResult.type,
+      });
+    } catch (err) {
+      logger.error('No se pudo enviar la respuesta inmediata de papelería', {
+        messageId,
+        error: err.message,
+      });
+    }
+    return;
+  }
+
+  // Respuesta inmediata (traslados BusinessNET - sin cambios)
   const result = await transferService.handleMessage({
     messageId,
     phoneNumber,

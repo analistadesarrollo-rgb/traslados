@@ -819,6 +819,145 @@ function listScheduleAudit(scheduleId) {
     .all(scheduleId);
 }
 
+// ---------------------------------------------------------------------
+// PAPELERIA REQUESTS (SuperFlex)
+// ---------------------------------------------------------------------
+
+function createPapeleriaRequest(req) {
+  const db = getDb();
+  const res = db
+    .prepare(
+      `INSERT INTO papeleria_requests
+         (message_id, phone_number, contact_label, company, document,
+          status, unit_detected, quantity_assigned, serie_alf,
+          numero_inicial, numero_final, worker_mac,
+          error_code, error_message, raw_message, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      req.message_id,
+      req.phone_number,
+      req.contact_label || null,
+      req.company || null,
+      req.document || null,
+      req.status || 'PENDING',
+      req.unit_detected || null,
+      req.quantity_assigned !== undefined ? req.quantity_assigned : null,
+      req.serie_alf || null,
+      req.numero_inicial || null,
+      req.numero_final || null,
+      req.worker_mac || null,
+      req.error_code || null,
+      req.error_message || null,
+      req.raw_message || null,
+      nowLocal()
+    );
+  return res.lastInsertRowid;
+}
+
+function findPapeleriaRequestByMessageId(messageId) {
+  const db = getDb();
+  return (
+    db
+      .prepare('SELECT * FROM papeleria_requests WHERE message_id = ?')
+      .get(messageId) || null
+  );
+}
+
+function getPapeleriaRequestById(id) {
+  const db = getDb();
+  return (
+    db.prepare('SELECT * FROM papeleria_requests WHERE id = ?').get(id) || null
+  );
+}
+
+function updatePapeleriaRequest(id, fields) {
+  const db = getDb();
+  const allowed = [
+    'contact_label',
+    'company',
+    'document',
+    'status',
+    'unit_detected',
+    'quantity_assigned',
+    'serie_alf',
+    'numero_inicial',
+    'numero_final',
+    'worker_mac',
+    'started_at',
+    'completed_at',
+    'error_code',
+    'error_message',
+  ];
+  const sets = [];
+  const params = [];
+  for (const key of allowed) {
+    if (key in fields) {
+      sets.push(`${key} = ?`);
+      params.push(fields[key]);
+    }
+  }
+  if (sets.length === 0) return false;
+  sets.push('updated_at = ?');
+  params.push(nowLocal());
+  params.push(id);
+  const res = db
+    .prepare(`UPDATE papeleria_requests SET ${sets.join(', ')} WHERE id = ?`)
+    .run(...params);
+  return res.changes > 0;
+}
+
+function listPapeleriaRequests(opts = {}) {
+  const db = getDb();
+  const { limit = 100, offset = 0, company, status, document } = opts;
+  const where = [];
+  const params = [];
+  if (company) {
+    where.push('company = ?');
+    params.push(company);
+  }
+  if (status) {
+    where.push('status = ?');
+    params.push(status);
+  }
+  if (document) {
+    where.push('document = ?');
+    params.push(document);
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  params.push(limit, offset);
+  return db
+    .prepare(
+      `SELECT * FROM papeleria_requests ${whereSql}
+        ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
+    )
+    .all(...params);
+}
+
+function countPapeleriaRequests(opts = {}) {
+  const db = getDb();
+  const { company, status, document } = opts;
+  const where = [];
+  const params = [];
+  if (company) {
+    where.push('company = ?');
+    params.push(company);
+  }
+  if (status) {
+    where.push('status = ?');
+    params.push(status);
+  }
+  if (document) {
+    where.push('document = ?');
+    params.push(document);
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const row = db
+    .prepare(`SELECT COUNT(*) AS c FROM papeleria_requests ${whereSql}`)
+    .get(...params);
+  return row ? row.c : 0;
+}
+
 module.exports = {
   // transfer_requests
   createTransferRequest,
@@ -865,4 +1004,11 @@ module.exports = {
   syncScheduleStatuses,
   insertScheduleAudit,
   listScheduleAudit,
+  // papeleria_requests
+  createPapeleriaRequest,
+  findPapeleriaRequestByMessageId,
+  getPapeleriaRequestById,
+  updatePapeleriaRequest,
+  listPapeleriaRequests,
+  countPapeleriaRequests,
 };

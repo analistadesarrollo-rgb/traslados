@@ -1,0 +1,141 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const config = require('../config');
+const logger = require('../logger').child('superflex.browser');
+
+/**
+ * Gestión del navegador Puppeteer dedicado al entorno SuperFlex de una empresa.
+ * Usa `userDataDir` persistente por contenedor para conservar la sesión entre
+ * solicitudes de WhatsApp sin mezclarse con la otra empresa.
+ */
+
+let browser = null;
+let sharedPage = null;
+
+function resolveChromePath() {
+  if (config.automation.chromePath && fs.existsSync(config.automation.chromePath)) {
+    return config.automation.chromePath;
+  }
+  const candidates = [
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome-stable',
+    '/Program Files/Google/Chrome/Application/chrome.exe',
+    '/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    '/Program Files/Microsoft/Edge/Application/msedge.exe',
+  ];
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c;
+  }
+  return config.automation.chromePath;
+}
+
+async function getBrowser() {
+  const puppeteer = require('puppeteer');
+  if (browser && browser.isConnected()) return browser;
+
+  const profileDir = config.superflex.worker.profileDir;
+  fs.mkdirSync(profileDir, { recursive: true });
+  const executablePath = resolveChromePath();
+
+  logger.info('Lanzando navegador SuperFlex', {
+    company: config.superflex.worker.company || 'UNKNOWN',
+    executablePath,
+    profileDir,
+    headless: config.superflex.worker.headless,
+  });
+
+  browser = await puppeteer.launch({
+    headless: config.superflex.worker.headless,
+    executablePath,
+    userDataDir: profileDir,
+    args: [
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-dev-shm-usage',
+      '--disable-gpu',
+      '--window-size=1366,900',
+    ],
+    defaultViewport: { width: 1366, height: 900 },
+  });
+
+  browser.on('disconnected', () => {
+    logger.warn('Navegador SuperFlex desconectado');
+    browser = null;
+    sharedPage = null;
+  });
+
+  return browser;
+}
+
+/**
+ * Obtiene o reutiliza la pestaña persistente del entorno SuperFlex.
+ */
+async function getPage() {
+  const b = await getBrowser();
+  if (sharedPage && !sharedPage.isClosed()) {
+    return sharedPage;
+  }
+  const pages = await b.pages();
+  sharedPage = pages.length > 0 ? pages[0] : await b.newPage();
+  sharedPage.setDefaultTimeout(config.superflex.worker.timeoutMs || 30000);
+  return sharedPage;
+}
+
+async function closeBrowser() {
+  sharedPage = null;
+  if (browser && browser.isConnected()) {
+    await browser.close();
+  }
+  browser = null;
+}
+
+function isLaunched() {
+  return browser !== null && browser.isConnected();
+}
+
+async function captureEvidence(page, label) {
+  try {
+    fs.mkdirSync(path.resolve(config.root, 'screenshots'), { recursive: true });
+    const company = (config.superflex.worker.company || 'sf').toLowerCase();
+    const safeLabel = String(label).replace(/[^a-zA-Z0-9_-]/g, '_');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const file = path.resolve(
+      config.root,
+      'screenshots',
+      `superflex-${company}-${safeLabel}-${stamp}.png`
+    );
+    await page.screenshot({ path: file, fullPage: true });
+    logger.info('Evidencia SuperFlex guardada', { file, label });
+    return file;
+  } catch (err) {
+    logger.warn('No se pudo guardar evidencia SuperFlex', { error: err.message });
+    return null;
+  }
+}
+
+function waitMs(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function settle(page, timeoutMs = 8000) {
+  try {
+    await page.waitForFunction(() => document.readyState === 'complete', {
+      timeout: timeoutMs,
+    });
+  } catch (_) {
+    /* ignore */
+  }
+}
+
+module.exports = {
+  getBrowser,
+  getPage,
+  closeBrowser,
+  isLaunched,
+  captureEvidence,
+  waitMs,
+  settle,
+};

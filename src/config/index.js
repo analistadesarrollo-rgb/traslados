@@ -91,6 +91,38 @@ const config = {
 
   timezone: process.env.APP_TIMEZONE || 'America/Bogota',
 
+  superflex: {
+    url:
+      process.env.SUPERFLEX_URL ||
+      'https://prod-superflex-admin.codesa.com.co/sf-admin-web-home/login',
+    requestTimeoutMs: intEnv('SUPERFLEX_REQUEST_TIMEOUT_MS', 180000),
+    internalToken:
+      process.env.SUPERFLEX_INTERNAL_TOKEN || process.env.ADMIN_PASSWORD || '',
+    assignQuantity: intEnv('SUPERFLEX_ASSIGN_QUANTITY', 5),
+    trayPort: intEnv('SUPERFLEX_TRAY_PORT', 9494),
+    trayHttps: boolEnv('SUPERFLEX_TRAY_HTTPS', false),
+    companies: {
+      SERVIRED: {
+        url: process.env.SUPERFLEX_SERVIRED_URL || 'http://superflex-servired:3001',
+      },
+      MULTIRED: {
+        url: process.env.SUPERFLEX_MULTIRED_URL || 'http://superflex-multired:3002',
+      },
+    },
+    worker: {
+      company: String(process.env.SUPERFLEX_COMPANY || '').trim().toUpperCase(),
+      port: intEnv('SUPERFLEX_WORKER_PORT', 3001),
+      user: process.env.SUPERFLEX_USER || '',
+      password: process.env.SUPERFLEX_PASSWORD || '',
+      profileDir: path.resolve(
+        root,
+        process.env.SUPERFLEX_PROFILE_DIR || './data/superflex-session'
+      ),
+      headless: boolEnv('SUPERFLEX_HEADLESS', true),
+      timeoutMs: intEnv('SUPERFLEX_TIMEOUT_MS', 30000),
+    },
+  },
+
   logging: {
     level: process.env.LOG_LEVEL || 'info',
     dir: path.resolve(root, process.env.LOG_DIR || './logs'),

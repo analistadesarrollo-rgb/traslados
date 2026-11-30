@@ -95,3 +95,13 @@ test('e2e SuperFlex mock: tabla vacía reporta NO_PAPER_AVAILABLE', async () => 
   assert.equal(res.ok, false);
   assert.equal(res.errorCode, 'NO_PAPER_AVAILABLE');
 });
+
+test('e2e SuperFlex mock: cantidad menor a 5 reporta NO_PAPER_AVAILABLE', async () => {
+  const res = await executeAssignment({
+    document: '66666666',
+    requestId: 6,
+    deps: { url: mockUrl, workerCfg, trayClient: fakeTray },
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.errorCode, 'NO_PAPER_AVAILABLE');
+});

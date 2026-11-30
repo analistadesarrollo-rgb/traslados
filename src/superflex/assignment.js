@@ -8,6 +8,32 @@ const session = require('./session');
 const trayClient = require('./trayClient');
 const errors = require('./errors');
 
+function parseAvailableQuantity(raw) {
+  const s = String(raw === undefined || raw === null ? '' : raw).trim();
+  if (!s) return null;
+  const cleaned = s.replace(/\s+/g, '');
+
+  // Formato con separador de miles (ej: 1.500 o 1,500)
+  if (/^\d{1,3}([.,]\d{3})+$/.test(cleaned)) {
+    const n = Number(cleaned.replace(/[.,]/g, ''));
+    return Number.isFinite(n) ? n : null;
+  }
+
+  // Número entero o decimal (coma o punto)
+  const normalized = cleaned.replace(',', '.');
+  if (!/^\d+(\.\d+)?$/.test(normalized)) return null;
+  const n = Number(normalized);
+  return Number.isFinite(n) ? n : null;
+}
+
+function hasSufficientPaperQuantity(raw, minQuantity = 5) {
+  const quantity = parseAvailableQuantity(raw);
+  return {
+    ok: quantity !== null && quantity >= minQuantity,
+    quantity,
+  };
+}
+
 /**
  * Regla pura de configuración de asignación según unidad de medida origen:
  *  - ROLLO -> mantener ROLLO, cantidad = 5
@@ -203,9 +229,9 @@ async function readPageMessages(page) {
   );
 }
 
-async function readAndSelectFirstAvailablePaper(page) {
-  return page.evaluate(
-    (tableSels, emptyIndicators) => {
+async function readAndSelectFirstAvailablePaper(page, minQuantity = 5) {
+  const res = await page.evaluate(
+    (tableSels, emptyIndicators, availableTitle) => {
       const normalize = (v) =>
         String(v || '')
           .normalize('NFD')
@@ -236,7 +262,14 @@ async function readAndSelectFirstAvailablePaper(page) {
       }
 
       if (!targetTable) {
-        return { found: false, reason: 'table-not-found' };
+        const bodyNorm = normalize(document.body ? document.body.innerText : '');
+        const hasAvailableSection =
+          bodyNorm.includes(normalize(availableTitle)) ||
+          (emptyIndicators || []).some((ind) => bodyNorm.includes(normalize(ind)));
+        return {
+          found: false,
+          reason: hasAvailableSection ? 'empty' : 'table-not-found',
+        };
       }
 
       const headerCells = Array.from(
@@ -277,15 +310,6 @@ async function readAndSelectFirstAvailablePaper(page) {
       const finalIdx = findCol(['final'], 7);
       const tipoIdx = findCol(['tipo'], 2);
 
-      // Seleccionar el registro completo (radio/checkbox si existe y clic sobre la fila)
-      const radioOrCheck = firstRow.querySelector(
-        'input[type="radio"], input[type="checkbox"]'
-      );
-      if (radioOrCheck) {
-        radioOrCheck.click();
-      }
-      firstRow.click();
-
       return {
         found: true,
         rowCount: rows.length,
@@ -300,8 +324,72 @@ async function readAndSelectFirstAvailablePaper(page) {
       };
     },
     selectors.FORM.availableTableSelectors,
-    selectors.MESSAGES.emptyTableIndicators
+    selectors.MESSAGES.emptyTableIndicators,
+    selectors.FORM.availableSectionTitle
   );
+
+  if (!res.found) return res;
+
+  const qtyCheck = hasSufficientPaperQuantity(
+    res.record.availableQuantity,
+    minQuantity
+  );
+  if (!qtyCheck.ok) {
+    return {
+      found: true,
+      insufficientQuantity: true,
+      parsedQuantity: qtyCheck.quantity,
+      record: res.record,
+    };
+  }
+
+  // Seleccionar el primer registro completo solo cuando la cantidad disponible >= minQuantity
+  await page.evaluate((tableSels, emptyIndicators) => {
+    const normalize = (v) =>
+      String(v || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+
+    for (const sel of tableSels) {
+      const candidates = Array.from(document.querySelectorAll(sel));
+      for (const tbl of candidates) {
+        const rect = tbl.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        const headersText = Array.from(tbl.querySelectorAll('thead th, tr th'))
+          .map((th) => normalize(th.innerText))
+          .join(' | ');
+        if (
+          !headersText.includes('unidad') &&
+          !headersText.includes('cantidad') &&
+          !headersText.includes('serie')
+        ) {
+          continue;
+        }
+        const rows = Array.from(tbl.querySelectorAll('tbody tr')).filter((tr) => {
+          const t = normalize(tr.innerText);
+          if (!t) return false;
+          if ((emptyIndicators || []).some((ind) => t.includes(normalize(ind)))) {
+            return false;
+          }
+          return tr.querySelectorAll('td').length > 0;
+        });
+        if (rows.length > 0) {
+          const firstRow = rows[0];
+          const radioOrCheck = firstRow.querySelector(
+            'input[type="radio"], input[type="checkbox"]'
+          );
+          if (radioOrCheck) radioOrCheck.click();
+          firstRow.click();
+          return;
+        }
+      }
+    }
+  }, selectors.FORM.availableTableSelectors, selectors.MESSAGES.emptyTableIndicators);
+
+  return res;
 }
 
 async function fillQuantity(page, quantity) {
@@ -488,17 +576,31 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
       throw new errors.SuperFlexDocumentNotFoundError(document);
     }
 
-    // 4) Listado Papelería Disponible -> seleccionar primer registro
-    const paperRes = await readAndSelectFirstAvailablePaper(page);
+    // 4) Listado Papelería Disponible -> validar registros y cantidad >= 5 antes de asignar
+    const paperRes = await readAndSelectFirstAvailablePaper(page, targetQty);
     if (!paperRes.found) {
       if (paperRes.reason === 'empty') {
         throw new errors.SuperFlexNoPaperAvailableError();
       }
       throw new errors.SuperFlexDocumentNotFoundError(document);
     }
-    await brw.waitMs(400);
 
     const record = paperRes.record;
+    const qtyCheck = hasSufficientPaperQuantity(
+      record.availableQuantity,
+      targetQty
+    );
+    if (paperRes.insufficientQuantity || !qtyCheck.ok) {
+      logger.warn('Papelería disponible insuficiente para asignar', {
+        requestId,
+        company,
+        document,
+        availableQuantity: record.availableQuantity,
+        requiredQuantity: targetQty,
+      });
+      throw new errors.SuperFlexNoPaperAvailableError();
+    }
+    await brw.waitMs(400);
     const unitCfg = determineAssignmentConfig(record.unitDetected, targetQty);
     if (!unitCfg.ok) {
       throw new errors.SuperFlexUnsupportedUnitError(record.unitDetected);
@@ -641,6 +743,8 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
 }
 
 module.exports = {
+  parseAvailableQuantity,
+  hasSufficientPaperQuantity,
   determineAssignmentConfig,
   executeAssignment,
 };

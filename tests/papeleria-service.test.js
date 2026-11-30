@@ -176,6 +176,34 @@ test('registra error cuando SuperFlex reporta unidad no soportada o sin papeler�
   assert.match(replies[0], /PAQUETE/);
 });
 
+test('notifica por WhatsApp cuando no hay papelería disponible para asignar (sin registros o cantidad < 5)', async () => {
+  const replies = [];
+  const mockClient = {
+    async assignPapeleria() {
+      return {
+        ok: false,
+        errorCode: 'NO_PAPER_AVAILABLE',
+        mac: '02:42:AC:19:01:01',
+        error: 'No hay papelería disponible para asignar.',
+      };
+    },
+  };
+
+  const res = await papeleriaService.handleIncoming({
+    messageId: 'PAP-ERR-NO-PAPER',
+    phoneNumber: '573001111111',
+    rawMessage: 'asignar papeleria\n38668841.',
+    sendReply: async (txt) => replies.push(txt),
+    client: mockClient,
+  });
+
+  await res.completionPromise;
+  const row = repo.getPapeleriaRequestById(res.requestId);
+  assert.equal(row.status, 'FAILED');
+  assert.equal(row.error_code, 'NO_PAPER_AVAILABLE');
+  assert.match(replies[0], /No hay papelería disponible para asignar/);
+});
+
 test('serializa solicitudes de la misma empresa y permite concurrencia entre empresas distintas', async () => {
   const timeline = [];
   let serviredActive = 0;

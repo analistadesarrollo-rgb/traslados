@@ -106,7 +106,7 @@ function buildFailureReply({ company, document, errorCode, error }) {
       lines.push(`Motivo: El documento ${document} no existe o no fue encontrado en SuperFlex.`);
       break;
     case 'NO_PAPER_AVAILABLE':
-      lines.push('Motivo: No hay papelería disponible para realizar la asignación.');
+      lines.push('Motivo: No hay papelería disponible para asignar.');
       break;
     case 'UNSUPPORTED_UNIT':
       lines.push(

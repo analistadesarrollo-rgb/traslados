@@ -48,8 +48,8 @@ class SuperFlexDocumentNotFoundError extends SuperFlexError {
 }
 
 class SuperFlexNoPaperAvailableError extends SuperFlexError {
-  constructor() {
-    super('NO_PAPER_AVAILABLE', 'No hay papelería disponible para realizar la asignación.');
+  constructor(message = 'No hay papelería disponible para asignar.') {
+    super('NO_PAPER_AVAILABLE', message);
   }
 }
 

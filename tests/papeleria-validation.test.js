@@ -8,7 +8,11 @@ const {
   parsePapeleriaCommand,
   resolveCompany,
 } = require('../src/services/papeleriaValidation');
-const { determineAssignmentConfig } = require('../src/superflex/assignment');
+const {
+  determineAssignmentConfig,
+  parseAvailableQuantity,
+  hasSufficientPaperQuantity,
+} = require('../src/superflex/assignment');
 
 test('isPapeleriaCommand reconoce variantes y no confunde con TRASLADO', () => {
   assert.equal(isPapeleriaCommand('asignar papeleria\n\n38668841.'), true);
@@ -103,4 +107,20 @@ test('determineAssignmentConfig aplica regla ROLLO/CAJA -> 5 ROLLOS y rechaza ot
   const rOther = determineAssignmentConfig('PAQUETE', 5);
   assert.equal(rOther.ok, false);
   assert.equal(rOther.errorCode, 'UNSUPPORTED_UNIT');
+});
+
+test('parseAvailableQuantity y hasSufficientPaperQuantity validan cantidad mínima (>= 5)', () => {
+  assert.equal(parseAvailableQuantity('191'), 191);
+  assert.equal(parseAvailableQuantity('1.500'), 1500);
+  assert.equal(parseAvailableQuantity('4,5'), 4.5);
+  assert.equal(parseAvailableQuantity('0'), 0);
+  assert.equal(parseAvailableQuantity(''), null);
+
+  assert.equal(hasSufficientPaperQuantity('5', 5).ok, true);
+  assert.equal(hasSufficientPaperQuantity('191', 5).ok, true);
+  assert.equal(hasSufficientPaperQuantity('1.500', 5).ok, true);
+  assert.equal(hasSufficientPaperQuantity('4', 5).ok, false);
+  assert.equal(hasSufficientPaperQuantity('4,5', 5).ok, false);
+  assert.equal(hasSufficientPaperQuantity('0', 5).ok, false);
+  assert.equal(hasSufficientPaperQuantity('', 5).ok, false);
 });

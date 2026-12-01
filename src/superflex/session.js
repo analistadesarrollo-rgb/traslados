@@ -106,8 +106,43 @@ async function readLoginError(page) {
   }, selectors.LOGIN.errorIndicator);
 }
 
+async function waitForSubmitEnabled(page, timeoutMs = 5000) {
+  await page
+    .waitForFunction(
+      (btnSels, btnTexts) => {
+        for (const sel of btnSels || []) {
+          for (const el of document.querySelectorAll(sel)) {
+            const r = el.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0 && !el.disabled) return true;
+          }
+        }
+        for (const el of document.querySelectorAll('button, input[type="submit"], a')) {
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0 || el.disabled) continue;
+          const txt = (el.innerText || el.value || '').trim().toLowerCase();
+          if ((btnTexts || []).some((t) => txt.includes(t.toLowerCase()))) return true;
+        }
+        return false;
+      },
+      { timeout: timeoutMs },
+      selectors.LOGIN.submitButton,
+      selectors.LOGIN.submitButtonTexts
+    )
+    .catch(() => {});
+}
+
 async function performLogin(page, { user, password, timeoutMs }) {
   const waitTimeout = Math.min(timeoutMs || 15000, 15000);
+  if ((page.url() || '').includes('codesa.com.co')) {
+    await page
+      .waitForFunction(
+        () => document.body && document.body.innerText.includes('Version Instalada:'),
+        { timeout: 8000 }
+      )
+      .catch(() => {});
+    await waitMs(800);
+  }
+
   await page
     .waitForFunction(
       (userSels, passSels) => {
@@ -140,16 +175,9 @@ async function performLogin(page, { user, password, timeoutMs }) {
   await page.click(passSel, { clickCount: 3 });
   await page.keyboard.press('Backspace');
   await page.type(passSel, String(password), { delay: 25 });
-  await waitMs(200);
+  await waitMs(300);
 
-  if ((page.url() || '').includes('codesa.com.co')) {
-    await page
-      .waitForFunction(
-        () => document.body && document.body.innerText.includes('Version Instalada:'),
-        { timeout: 6000 }
-      )
-      .catch(() => {});
-  }
+  await waitForSubmitEnabled(page, 5000);
 
   let apiLoginError = null;
   const onLoginResponse = async (res) => {

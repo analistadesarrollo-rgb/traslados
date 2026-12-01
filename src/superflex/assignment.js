@@ -400,6 +400,46 @@ async function selectNativeOrPrimeDropdown(
   return pickRes;
 }
 
+async function dismissToasts(page) {
+  const closed = await page
+    .evaluate(() => {
+      const buttons = Array.from(document.querySelectorAll('.p-toast-icon-close'));
+      let count = 0;
+      for (const btn of buttons) {
+        const r = btn.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          btn.click();
+          count += 1;
+        }
+      }
+      return count;
+    })
+    .catch(() => 0);
+  if (closed > 0) {
+    await browser.waitMs(250);
+  }
+}
+
+async function waitForSpinnerGone(page, timeoutMs = 8000) {
+  await page
+    .waitForFunction(
+      () => {
+        const spinners = Array.from(
+          document.querySelectorAll(
+            '.p-progress-spinner, p-progressspinner, .p-blockui, .ngx-spinner-overlay, .loading-overlay'
+          )
+        );
+        return !spinners.some((el) => {
+          const r = el.getBoundingClientRect();
+          const st = window.getComputedStyle(el);
+          return r.width > 0 && r.height > 0 && st.display !== 'none' && st.visibility !== 'hidden';
+        });
+      },
+      { timeout: timeoutMs }
+    )
+    .catch(() => {});
+}
+
 async function readPageMessages(page) {
   return page.evaluate(
     (errSels, successSels, msgCfg) => {
@@ -837,6 +877,8 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
       );
     }
     await brw.waitMs(1200);
+    await dismissToasts(page);
+    await waitForSpinnerGone(page, 6000);
 
     // Tipo movimientos (*) = OFICINA - USUARIO (p-dropdown o <select>)
     const movRes = await selectNativeOrPrimeDropdown(
@@ -851,7 +893,19 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
         `No se pudo seleccionar Tipo movimientos "${selectors.FORM.movementTypeValue}".`
       );
     }
-    await brw.waitMs(800);
+    await page
+      .waitForFunction(
+        () => {
+          const inp = document.querySelector('input[placeholder*="Origen"]');
+          if (!inp) return true;
+          return !!inp.value && inp.value.trim().length > 0;
+        },
+        { timeout: 8000 }
+      )
+      .catch(() => {});
+    await waitForSpinnerGone(page, 8000);
+    await brw.waitMs(400);
+    await dismissToasts(page);
 
     // Destino (*) = documento + ENTER
     const destSel = await session.firstVisibleSelector(
@@ -864,44 +918,65 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
         'No se encontró el campo Destino (*) en el formulario.'
       );
     }
+    await dismissToasts(page);
     const cleanDoc = String(document).trim();
-    await page.click(destSel, { clickCount: 3 });
-    await page.keyboard.press('Backspace');
-    await page.type(destSel, cleanDoc, { delay: 30 });
-    await page.keyboard.press('Enter');
+    let destinoApiFound = null;
+    const onDestinoResponse = async (res) => {
+      try {
+        if (!res.url().includes('/buscador/campo-busqueda')) return;
+        const postData = res.request().postData() || '';
+        if (postData && !postData.includes(cleanDoc) && !postData.includes('USUARIO')) {
+          return;
+        }
+        const data = await res.json().catch(() => null);
+        if (res.status() >= 200 && res.status() < 300 && data && (data.valor || data.campoId)) {
+          destinoApiFound = true;
+        } else if (res.status() >= 400 || (data && data.mensaje && !data.valor)) {
+          destinoApiFound = false;
+        }
+      } catch {
+        // ignorar errores leyendo respuesta de buscador
+      }
+    };
 
-    // Esperar a que resuelva el destino (ej. "38668841 - 30331 - NOMBRE...") o aparezca alerta/toast
-    await page
-      .waitForFunction(
-        (sel, doc, notFoundList) => {
-          const inp = document.querySelector(sel);
-          if (inp && inp.value && inp.value.trim().length > doc.length) {
-            return true;
-          }
-          const toasts = Array.from(
-            document.querySelectorAll('.p-toast-message, .p-message, [role="alert"], .ui-messages-error')
-          )
-            .map((e) => (e.innerText || '').toLowerCase())
-            .join('\n');
-          return (notFoundList || []).some((ind) => toasts.includes(ind.toLowerCase()));
-        },
-        { timeout: 6000 },
-        destSel,
-        cleanDoc,
-        selectors.MESSAGES.notFoundIndicators
-      )
-      .catch(() => {});
-    await brw.waitMs(500);
-    await brw.settle(page, 4000);
+    page.on('response', onDestinoResponse);
+    try {
+      await page.click(destSel, { clickCount: 3 });
+      await page.keyboard.press('Backspace');
+      await page.type(destSel, cleanDoc, { delay: 30 });
+      await page.keyboard.press('Enter');
+
+      // Esperar a que resuelva el destino (ej. "38668841 - 30331 - NOMBRE...") o aparezca alerta/toast
+      await page
+        .waitForFunction(
+          (sel, doc, notFoundList) => {
+            const inp = document.querySelector(sel);
+            if (inp && inp.value && inp.value.trim().length > doc.length) {
+              return true;
+            }
+            const toasts = Array.from(
+              document.querySelectorAll('.p-toast-message, .p-message, [role="alert"], .ui-messages-error')
+            )
+              .map((e) => (e.innerText || '').trim().toLowerCase())
+              .filter(Boolean)
+              .join('\n');
+            return (notFoundList || []).some((ind) => toasts.includes(ind.toLowerCase()));
+          },
+          { timeout: 10000 },
+          destSel,
+          cleanDoc,
+          selectors.MESSAGES.notFoundIndicators
+        )
+        .catch(() => {});
+      await waitForSpinnerGone(page, 8000);
+      await brw.waitMs(500);
+      await brw.settle(page, 4000);
+    } finally {
+      page.off('response', onDestinoResponse);
+    }
 
     // Verificar si SuperFlex reportó documento inexistente o Destino no resolvió en PrimeNG
     const afterEnterMsgs = await readPageMessages(page);
-    if (
-      afterEnterMsgs.matchedNotFound ||
-      afterEnterMsgs.alerts.some((a) => /no existe|no encontrado|no se encuentra/i.test(a))
-    ) {
-      throw new errors.SuperFlexDocumentNotFoundError(cleanDoc);
-    }
     const destState = await page.evaluate((sel) => {
       const el = document.querySelector(sel);
       return {
@@ -909,7 +984,14 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
         isInvalid: el ? el.classList.contains('ng-invalid') : false,
       };
     }, destSel);
-    if (destSel.includes('placeholder="Destino"') && destState.isInvalid && destState.value === cleanDoc) {
+    const destResolved = destState.value.length > cleanDoc.length && !destState.isInvalid;
+    if (
+      destinoApiFound === false ||
+      (!destResolved &&
+        (afterEnterMsgs.matchedNotFound ||
+          afterEnterMsgs.alerts.some((a) => /no existe|no encontrado|no se encuentra/i.test(a)) ||
+          (destSel.includes('placeholder="Destino"') && destState.isInvalid && destState.value === cleanDoc)))
+    ) {
       throw new errors.SuperFlexDocumentNotFoundError(cleanDoc);
     }
 
@@ -982,6 +1064,7 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
       );
     }
 
+    await dismissToasts(page);
     const beforeAdded = await countAddedRows(page);
     const addClicked = await clickByTextOrSelectors(
       page,
@@ -1034,6 +1117,7 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
       );
     }
 
+    await dismissToasts(page);
     const saveClicked = await clickByTextOrSelectors(
       page,
       selectors.FORM.saveButtonSelectors,

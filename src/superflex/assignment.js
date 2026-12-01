@@ -444,10 +444,14 @@ async function readPageMessages(page) {
   return page.evaluate(
     (errSels, successSels, msgCfg) => {
       const alerts = [];
+      const seenAlerts = new Set();
       for (const sel of errSels) {
         document.querySelectorAll(sel).forEach((el) => {
           const t = (el.innerText || '').trim();
-          if (t) alerts.push(t);
+          if (t && !seenAlerts.has(t)) {
+            seenAlerts.add(t);
+            alerts.push(t);
+          }
         });
       }
       const successAlerts = [];
@@ -1090,15 +1094,11 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
       .catch(() => {});
     await brw.waitMs(500);
 
+    const afterAdded = await countAddedRows(page);
     const addMsgs = await readPageMessages(page);
-    if (
-      addMsgs.alerts.length > 0 &&
-      addMsgs.alerts.some((a) => /error|inválid|invalid/i.test(a))
-    ) {
+    if (addMsgs.alerts.length > 0 && afterAdded <= beforeAdded) {
       throw new errors.SuperFlexAddFailedError(addMsgs.alerts.join(' | '));
     }
-
-    const afterAdded = await countAddedRows(page);
     if (afterAdded <= beforeAdded && afterAdded === 0) {
       throw new errors.SuperFlexAddFailedError(
         'No se pudo confirmar que el registro se agregó al listado tras pulsar Adicionar.'
@@ -1118,45 +1118,82 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
     }
 
     await dismissToasts(page);
-    const saveClicked = await clickByTextOrSelectors(
-      page,
-      selectors.FORM.saveButtonSelectors,
-      selectors.FORM.saveButtonText
-    );
-    if (!saveClicked) {
-      throw new errors.SuperFlexSaveFailedError('No se encontró el botón Guardar.');
-    }
+    const startedOnCreate = /\/crear-datos/i.test(page.url() || '');
+    let saveApiError = null;
+    let saveApiSuccess = false;
+    const onSaveResponse = async (res) => {
+      try {
+        const u = res.url();
+        if (!u.includes('/mt-api/')) return;
+        const method = res.request().method();
+        if (res.status() >= 400) {
+          const data = await res.json().catch(() => null);
+          if (data && data.mensaje && !saveApiError) {
+            saveApiError = String(data.mensaje).trim();
+          }
+          return;
+        }
+        if (
+          (method === 'POST' || method === 'PUT') &&
+          u.includes('asignar-papeleria') &&
+          !u.includes('consultar-')
+        ) {
+          saveApiSuccess = true;
+        }
+      } catch {
+        // ignorar errores leyendo respuesta de guardado
+      }
+    };
 
-    await page
-      .waitForFunction(
-        (successInds, errInds) => {
-          const txt = (document.body ? document.body.innerText : '').toLowerCase();
-          const hasSuccessToast = !!document.querySelector(
-            '.p-toast-message-success, .p-message-success, .alert-success'
-          );
-          const hasErrToast = !!document.querySelector(
-            '.p-toast-message-error, .p-message-error, .ui-messages-error'
-          );
-          if (hasSuccessToast || hasErrToast) return true;
-          if ((successInds || []).some((i) => txt.includes(i.toLowerCase()))) return true;
-          return (errInds || []).some((i) => txt.includes(i.toLowerCase()));
-        },
-        { timeout: 10000 },
-        selectors.MESSAGES.successIndicators,
-        ['no fue posible', 'error al guardar']
-      )
-      .catch(() => {});
-    await brw.waitMs(600);
-    await brw.settle(page, 5000);
+    page.on('response', onSaveResponse);
+    try {
+      const saveClicked = await clickByTextOrSelectors(
+        page,
+        selectors.FORM.saveButtonSelectors,
+        selectors.FORM.saveButtonText
+      );
+      if (!saveClicked) {
+        throw new errors.SuperFlexSaveFailedError('No se encontró el botón Guardar.');
+      }
+
+      await page
+        .waitForFunction(
+          (successInds, wasOnCreate) => {
+            if (wasOnCreate && !/\/crear-datos/i.test(window.location.href)) return true;
+            const txt = (document.body ? document.body.innerText : '').toLowerCase();
+            const hasSuccessToast = !!document.querySelector(
+              '.p-toast-message-success, .p-message-success, .alert-success'
+            );
+            const hasErrToast = !!document.querySelector(
+              '.p-toast-message-error, .p-toast-message-warn, .p-message-error, .ui-messages-error'
+            );
+            if (hasSuccessToast || hasErrToast) return true;
+            return (successInds || []).some((i) => txt.includes(i.toLowerCase()));
+          },
+          { timeout: 10000 },
+          selectors.MESSAGES.successIndicators,
+          startedOnCreate
+        )
+        .catch(() => {});
+      await waitForSpinnerGone(page, 8000);
+      await brw.waitMs(600);
+      await brw.settle(page, 5000);
+    } finally {
+      page.off('response', onSaveResponse);
+    }
 
     const saveMsgs = await readPageMessages(page);
-    if (
-      saveMsgs.alerts.length > 0 &&
-      saveMsgs.alerts.some((a) => /error|fall|no fue posible/i.test(a))
-    ) {
+    if (saveApiError) {
+      throw new errors.SuperFlexSaveFailedError(saveApiError);
+    }
+    if (!saveMsgs.hasSuccess && saveMsgs.alerts.length > 0) {
       throw new errors.SuperFlexSaveFailedError(saveMsgs.alerts.join(' | '));
     }
-    if (!saveMsgs.hasSuccess) {
+    const leftCreatePage = startedOnCreate && !/\/crear-datos/i.test(page.url() || '');
+    const saveConfirmed =
+      saveMsgs.hasSuccess ||
+      (saveApiSuccess && leftCreatePage && saveMsgs.alerts.length === 0);
+    if (!saveConfirmed) {
       throw new errors.SuperFlexSaveFailedError(
         'SuperFlex no mostró mensaje de confirmación tras pulsar Guardar.'
       );

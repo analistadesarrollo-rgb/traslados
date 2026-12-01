@@ -68,8 +68,9 @@ const LOGIN = {
   ],
   errorIndicator: [
     '.p-toast-message-error',
+    '.p-toast-message-error .p-toast-detail',
     '.p-toast-message-warn',
-    '.p-toast-detail',
+    '.p-toast-message-warn .p-toast-detail',
     '.p-message-error',
     '.p-inline-message-error',
     '.ui-messages-error',

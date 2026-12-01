@@ -40,7 +40,13 @@ async function firstVisibleSelector(page, candidateList) {
 async function isLoginPage(page) {
   try {
     const hasPass = await firstVisibleSelector(page, selectors.LOGIN.passwordInput);
-    return !!hasPass;
+    if (hasPass) return true;
+    const href = page.url() || '';
+    if (/\/login(?:[?#]|$)/i.test(href)) {
+      const hasUser = await firstVisibleSelector(page, selectors.LOGIN.usernameInput);
+      return !!hasUser;
+    }
+    return false;
   } catch (_) {
     return false;
   }
@@ -71,7 +77,7 @@ async function clickLoginSubmit(page) {
     await page.click(sel);
     return true;
   }
-  const clickedByText = await page.evaluate((texts) => {
+  return page.evaluate((texts) => {
     const candidates = Array.from(
       document.querySelectorAll('button, input[type="submit"], a')
     );
@@ -86,7 +92,6 @@ async function clickLoginSubmit(page) {
     }
     return false;
   }, selectors.LOGIN.submitButtonTexts);
-  return clickedByText;
 }
 
 async function readLoginError(page) {
@@ -102,6 +107,25 @@ async function readLoginError(page) {
 }
 
 async function performLogin(page, { user, password, timeoutMs }) {
+  const waitTimeout = Math.min(timeoutMs || 15000, 15000);
+  await page
+    .waitForFunction(
+      (userSels, passSels) => {
+        const hasVis = (sels) =>
+          (sels || []).some((sel) =>
+            Array.from(document.querySelectorAll(sel)).some((el) => {
+              const r = el.getBoundingClientRect();
+              return r.width > 0 && r.height > 0 && !el.disabled;
+            })
+          );
+        return hasVis(userSels) && hasVis(passSels);
+      },
+      { timeout: waitTimeout },
+      selectors.LOGIN.usernameInput,
+      selectors.LOGIN.passwordInput
+    )
+    .catch(() => {});
+
   const userSel = await firstVisibleSelector(page, selectors.LOGIN.usernameInput);
   const passSel = await firstVisibleSelector(page, selectors.LOGIN.passwordInput);
   if (!userSel || !passSel) {
@@ -110,20 +134,43 @@ async function performLogin(page, { user, password, timeoutMs }) {
 
   await page.click(userSel, { clickCount: 3 });
   await page.keyboard.press('Backspace');
-  await page.type(userSel, String(user), { delay: 30 });
+  await page.type(userSel, String(user), { delay: 25 });
   await waitMs(200);
 
   await page.click(passSel, { clickCount: 3 });
   await page.keyboard.press('Backspace');
-  await page.type(passSel, String(password), { delay: 30 });
+  await page.type(passSel, String(password), { delay: 25 });
   await waitMs(200);
 
-  await Promise.all([
-    page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: timeoutMs }).catch(() => {}),
-    clickLoginSubmit(page),
-  ]);
-  await settle(page, 6000);
-  await waitMs(600);
+  await clickLoginSubmit(page);
+
+  // Angular SPA hace transición sin recarga completa del documento: esperar a
+  // salir de /login, aparición de menú/topbar o aparición de alerta de error.
+  await page
+    .waitForFunction(
+      (activeSels, errSels) => {
+        if (!/\/login(?:[?#]|$)/i.test(window.location.href)) return true;
+        const hasVis = (sels) =>
+          (sels || []).some((sel) =>
+            Array.from(document.querySelectorAll(sel)).some((el) => {
+              const r = el.getBoundingClientRect();
+              return r.width > 0 && r.height > 0;
+            })
+          );
+        if (hasVis(activeSels)) return true;
+        return (errSels || []).some((sel) => {
+          const el = document.querySelector(sel);
+          return el && el.innerText && el.innerText.trim().length > 0;
+        });
+      },
+      { timeout: 15000 },
+      selectors.LOGIN.sessionActiveIndicator,
+      selectors.LOGIN.errorIndicator
+    )
+    .catch(() => {});
+
+  await settle(page, 5000);
+  await waitMs(1000);
 
   if (await isSessionActive(page)) {
     lastSessionActive = true;
@@ -138,9 +185,18 @@ async function performLogin(page, { user, password, timeoutMs }) {
   };
 }
 
+function getOrigin(urlStr) {
+  try {
+    return new URL(urlStr).origin;
+  } catch (_) {
+    return String(urlStr || '').split('/').slice(0, 3).join('/');
+  }
+}
+
 /**
  * Garantiza que el navegador tenga una sesión activa en SuperFlex.
- * Reutiliza la sesión existente si sigue viva; si expiró, vuelve a loguearse.
+ * Reutiliza la sesión existente si sigue viva (incluso en rutas internas como
+ * /sf-admin-web-comunes/...); si expiró, vuelve a loguearse.
  */
 async function ensureLoggedIn(page, opts = {}) {
   const url = opts.url || config.superflex.url;
@@ -149,21 +205,23 @@ async function ensureLoggedIn(page, opts = {}) {
   const timeoutMs = opts.timeoutMs || config.superflex.worker.timeoutMs || 30000;
 
   const currentUrl = page.url() || '';
-  const sameHost =
+  const targetOrigin = getOrigin(url);
+  const currentOrigin = getOrigin(currentUrl);
+  const sameOrigin =
     currentUrl &&
-    url &&
     currentUrl !== 'about:blank' &&
-    currentUrl.startsWith(url.split('/').slice(0, 3).join('/'));
+    targetOrigin &&
+    currentOrigin === targetOrigin;
 
-  if (sameHost && (await isSessionActive(page))) {
-    logger.info('Reutilizando sesión activa de SuperFlex', { user });
+  if (sameOrigin && (await isSessionActive(page))) {
+    logger.info('Reutilizando sesión activa de SuperFlex', { user, url: currentUrl });
     lastSessionActive = true;
     return { ok: true, reused: true };
   }
 
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
   await settle(page, 6000);
-  await waitMs(500);
+  await waitMs(1200);
 
   if (await isSessionActive(page)) {
     logger.info('Sesión persistente de SuperFlex activa tras navegar', { user });

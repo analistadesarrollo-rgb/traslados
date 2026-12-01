@@ -5,36 +5,36 @@
  * CONFIGURACIÓN CENTRALIZADA DE SELECTORES Y TEXTOS DE SUPERFLEX
  * =====================================================================
  *
- * Centraliza los selectores CSS y textos visibles del flujo de
- * asignación de papelería en SuperFlex:
+ * Calibrado contra el DOM real de SuperFlex (Angular + PrimeNG):
  *   - Login: https://prod-superflex-admin.codesa.com.co/sf-admin-web-home/login
- *   - Ruta: Producto-servicio -> Administración De Papelería -> 5-asignar Papelería
- *   - Flujo: Crear -> Tipo movimientos (OFICINA - USUARIO) -> Destino + Enter
- *            -> Listado Papelería Disponible (primer registro)
- *            -> Datos de asignación (ROLLO o CAJA -> ROLLO, Cantidad 5)
- *            -> Blur -> Adicionar -> Guardar -> Confirmación
- *
- * Cada campo admite múltiples selectores candidatos en orden de prioridad
- * para tolerar variaciones entre versiones o calibraje inicial del DOM.
+ *     - input[formcontrolname="usuario"] (#float-input)
+ *     - input[formcontrolname="contrasena"] (#float-input-password)
+ *     - button[type="submit"] ("Ingresar")
+ *   - Ruta: PRODUCTO-SERVICIO -> ADMINISTRACIÓN DE PAPELERIA -> 5-Asignar papelería
+ *   - Flujo: Crear -> Tipo movimientos (p-dropdown: OFICINA - USUARIO)
+ *            -> Destino (input[placeholder="Destino"]) + Enter
+ *            -> Listado Papelería Disponible (primer p-tableradiobutton)
+ *            -> Datos de asignación (ROLLO o CAJA -> ROLLO, p-inputnumber Cantidad 5)
+ *            -> Blur -> Adicionar -> Listado Papelería Asignada -> Guardar -> Toast
  * =====================================================================
  */
 
 const LOGIN = {
   usernameInput: [
+    'input[formcontrolname="usuario"]',
+    '#float-input',
     '#username',
     '#usuario',
     '#user',
     'input[name="username"]',
     'input[name="usuario"]',
-    'input[name="user"]',
-    'input[formcontrolname="username"]',
-    'input[formcontrolname="usuario"]',
-    'input[id*="usuario" i]',
-    'input[id*="user" i]',
+    'input[placeholder*="Identificación" i]',
     'input[placeholder*="usuario" i]',
     'input[type="text"]',
   ],
   passwordInput: [
+    'input[formcontrolname="contrasena"]',
+    '#float-input-password',
     '#password',
     '#contrasena',
     'input[name="password"]',
@@ -42,35 +42,54 @@ const LOGIN = {
     'input[type="password"]',
   ],
   submitButton: [
-    '#btnLogin',
     'button[type="submit"]',
+    '#btnLogin',
     'input[type="submit"]',
     'button[id*="login" i]',
   ],
   submitButtonTexts: ['Ingresar', 'Iniciar sesión', 'Iniciar sesion', 'Entrar', 'Login', 'Acceder'],
   sessionActiveIndicator: [
+    '.topbar-item.user-profile',
+    'input[role="searchbox"]',
+    '.layout-menuitem-text',
     '.layout-menu',
     '.sidebar-menu',
     '[data-testid="superflex-menu"]',
     'nav',
     '.navbar',
   ],
-  sessionActiveTexts: ['Producto-servicio', 'Producto - servicio', 'Cerrar sesión', 'Cerrar sesion'],
+  sessionActiveTexts: [
+    'PRODUCTO-SERVICIO',
+    'ADMINISTRACIÓN',
+    'Producto-servicio',
+    'Producto - servicio',
+    'Cerrar sesion',
+    'Cerrar sesión',
+  ],
   errorIndicator: [
+    '.p-toast-message-error',
+    '.p-toast-message-warn',
+    '.p-toast-detail',
+    '.p-message-error',
+    '.p-inline-message-error',
     '.ui-messages-error',
     '.ui-message-error',
-    '.p-toast-message-error',
     '.alert-danger',
     '.error-message',
     '[role="alert"]',
+  ],
+  successToastIndicator: [
+    '.p-toast-message-success',
+    '.p-message-success',
+    '.alert-success',
   ],
 };
 
 const MENU = {
   path: [
-    'Producto-servicio',
-    'Administración De Papelería',
-    '5-asignar Papelería',
+    'PRODUCTO-SERVICIO',
+    'ADMINISTRACIÓN DE PAPELERIA',
+    '5-Asignar papelería',
   ],
   createButtonText: 'Crear',
   createButtonSelectors: [
@@ -90,6 +109,7 @@ const FORM = {
     '[data-field="tipoMovimiento"]',
   ],
   destinationSelectors: [
+    'input[placeholder="Destino"]',
     '#destino',
     'input[name="destino"]',
     'input[id*="destino" i]',
@@ -98,6 +118,7 @@ const FORM = {
   ],
   availableSectionTitle: 'Listado Papelería Disponible',
   availableTableSelectors: [
+    'table.p-datatable-table',
     '#tblPapeleriaDisponible',
     'table[data-section="available-paper"]',
     'table[id*="papeleriaDisponible" i]',
@@ -113,6 +134,8 @@ const FORM = {
   targetUnit: 'ROLLO',
   allowedSourceUnits: ['ROLLO', 'CAJA'],
   quantitySelectors: [
+    'p-inputnumber[formcontrolname="cantidad"] input.p-inputnumber-input',
+    'input[placeholder="Ingrese la cantidad"]',
     '#cantidad',
     'input[name="cantidad"]',
     'input[id*="cantidad" i]',
@@ -136,10 +159,10 @@ const FORM = {
     'table[id*="asignada" i] tbody tr',
   ],
   blurTargetSelectors: [
-    'h1',
-    'h2',
     'h3',
-    '.panel-title',
+    'h2',
+    'h1',
+    '.p-card-title',
     'body',
   ],
 };
@@ -151,14 +174,25 @@ const MESSAGES = {
     'asignación realizada correctamente',
     'asignacion realizada correctamente',
     'guardado correctamente',
+    'guardada correctamente',
+    'creado correctamente',
+    'creada correctamente',
+    'registrado correctamente',
+    'registrada correctamente',
     'registro guardado',
     'operación exitosa',
     'operacion exitosa',
+    'exitosamente',
+    'satisfactoriamente',
+    'éxito',
+    'exito',
   ],
   errorIndicators: [
     'error',
     'no existe',
     'no encontrado',
+    'no se encuentra información',
+    'no se encuentra informacion',
     'inválido',
     'invalido',
     'no fue posible',
@@ -169,6 +203,8 @@ const MESSAGES = {
     'mac invalida',
   ],
   notFoundIndicators: [
+    'no se encuentra información',
+    'no se encuentra informacion',
     'no existe',
     'no encontrado',
     'no se encontró',
@@ -178,6 +214,8 @@ const MESSAGES = {
     'sin resultados',
   ],
   emptyTableIndicators: [
+    'no hay registros disponibles',
+    'se encontraron 0 registros',
     'no se han encontrado',
     'no hay registros',
     'sin registros',

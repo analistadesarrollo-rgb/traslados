@@ -79,8 +79,26 @@ function normText(s) {
   return String(s || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
+}
+
+async function isTextVisible(page, text) {
+  const target = normText(text);
+  return page.evaluate((t) => {
+    const normalize = (v) =>
+      String(v || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+    return Array.from(document.querySelectorAll('a, button')).some((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && normalize(el.innerText) === t;
+    });
+  }, target);
 }
 
 async function clickByTextOrSelectors(page, candidateSelectors, labelText) {
@@ -89,7 +107,14 @@ async function clickByTextOrSelectors(page, candidateSelectors, labelText) {
       const el = document.querySelector(s);
       if (!el) return false;
       const rect = el.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0 || el.disabled) return false;
+      if (
+        rect.width === 0 ||
+        rect.height === 0 ||
+        el.disabled ||
+        el.classList.contains('p-disabled')
+      ) {
+        return false;
+      }
       el.click();
       return true;
     }, sel);
@@ -106,38 +131,94 @@ async function clickByTextOrSelectors(page, candidateSelectors, labelText) {
         .trim()
         .toLowerCase();
 
-    const els = Array.from(
-      document.querySelectorAll(
-        'a, button, span, li, div[role="menuitem"], input[type="button"], input[type="submit"]'
-      )
+    // Priorizar <a> y <button> visibles (en PrimeNG el handler vive en <a>, no en <li>)
+    const primary = Array.from(
+      document.querySelectorAll('a, button, input[type="button"], input[type="submit"]')
     );
-    // Primero coincidencia exacta
-    for (const el of els) {
+    for (const el of primary) {
       const rect = el.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) continue;
+      if (rect.width === 0 || rect.height === 0 || el.disabled) continue;
       const txt = normalize(el.innerText || el.value || el.textContent);
       if (txt === target) {
         el.click();
         return true;
       }
     }
-    // Luego coincidencia parcial más específica (elemento hoja)
-    const partial = els.filter((el) => {
+    for (const el of primary) {
       const rect = el.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return false;
+      if (rect.width === 0 || rect.height === 0 || el.disabled) continue;
       const txt = normalize(el.innerText || el.value || el.textContent);
-      return txt && txt.includes(target) && el.children.length <= 2;
-    });
-    if (partial.length > 0) {
-      partial[partial.length - 1].click();
-      return true;
+      if (txt && txt.includes(target)) {
+        el.click();
+        return true;
+      }
+    }
+
+    // Fallback a otros elementos interactivos (mock / menús alternativos)
+    const secondary = Array.from(
+      document.querySelectorAll('span, li, div[role="menuitem"]')
+    );
+    for (const el of secondary) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      const txt = normalize(el.innerText || el.textContent);
+      if (txt === target) {
+        el.click();
+        return true;
+      }
     }
     return false;
   }, targetNorm);
 }
 
 async function navigateMenuPath(page) {
-  for (const item of selectors.MENU.path) {
+  // Si la sesión persistente quedó dentro de /crear-datos, cancelar para empezar limpio
+  if (/\/crear-datos/i.test(page.url() || '')) {
+    await clickByTextOrSelectors(page, [], 'Cancelar').catch(() => false);
+    await browser.waitMs(800);
+  }
+
+  // Si ya estamos en la pantalla de asignación y el botón Crear es visible, no reabrir el menú
+  const alreadyOnAssign =
+    /\/asignar-papeleria(?:[?#]|$)/i.test(page.url() || '') &&
+    (await isTextVisible(page, selectors.MENU.createButtonText));
+  if (alreadyOnAssign) {
+    return;
+  }
+
+  const [rootMenu, subMenu, leafMenu] = selectors.MENU.path;
+
+  // En sesiones reutilizadas el submenú puede seguir expandido: si la hoja ya está
+  // visible, ir directo a ella sin colapsar el menú padre.
+  if (await isTextVisible(page, leafMenu)) {
+    const okLeaf = await clickByTextOrSelectors(page, [], leafMenu);
+    if (okLeaf) {
+      await waitForCreateButton(page);
+      return;
+    }
+  }
+
+  if (await isTextVisible(page, subMenu)) {
+    const okSub = await clickByTextOrSelectors(page, [], subMenu);
+    if (!okSub) {
+      throw new errors.SuperFlexError(
+        'MENU_NOT_FOUND',
+        `No se encontró la opción de menú "${subMenu}" en SuperFlex.`
+      );
+    }
+    await browser.waitMs(800);
+    const okLeaf = await clickByTextOrSelectors(page, [], leafMenu);
+    if (!okLeaf) {
+      throw new errors.SuperFlexError(
+        'MENU_NOT_FOUND',
+        `No se encontró la opción de menú "${leafMenu}" en SuperFlex.`
+      );
+    }
+    await waitForCreateButton(page);
+    return;
+  }
+
+  for (const item of [rootMenu, subMenu, leafMenu]) {
     const ok = await clickByTextOrSelectors(page, [], item);
     if (!ok) {
       throw new errors.SuperFlexError(
@@ -145,13 +226,54 @@ async function navigateMenuPath(page) {
         `No se encontró la opción de menú "${item}" en SuperFlex.`
       );
     }
-    await browser.waitMs(350);
+    await browser.waitMs(900);
   }
-  await browser.settle(page, 5000);
+  await waitForCreateButton(page);
 }
 
-async function selectOptionByLabelOrValue(page, candidateSelectors, desiredText) {
-  return page.evaluate(
+async function waitForCreateButton(page) {
+  await page
+    .waitForFunction(
+      (btnText, btnSels) => {
+        const normalize = (v) =>
+          String(v || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase();
+        const t = normalize(btnText);
+        if (
+          (btnSels || []).some((s) => {
+            const el = document.querySelector(s);
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+          })
+        ) {
+          return true;
+        }
+        return Array.from(document.querySelectorAll('button, a')).some((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && normalize(el.innerText) === t;
+        });
+      },
+      { timeout: 10000 },
+      selectors.MENU.createButtonText,
+      selectors.MENU.createButtonSelectors
+    )
+    .catch(() => {});
+  await browser.settle(page, 4000);
+}
+
+async function selectNativeOrPrimeDropdown(
+  page,
+  nativeSelectors,
+  desiredText,
+  matcherHints = []
+) {
+  // 1) Intentar primero <select> nativo visible (mock / formularios HTML simples)
+  const nativeRes = await page.evaluate(
     (sels, desired) => {
       const normalize = (v) =>
         String(v || '')
@@ -162,69 +284,166 @@ async function selectOptionByLabelOrValue(page, candidateSelectors, desiredText)
           .toUpperCase();
       const target = normalize(desired);
 
-      for (const sel of sels) {
+      for (const sel of sels || []) {
         const el = document.querySelector(sel);
-        if (!el) continue;
+        if (!el || el.tagName !== 'SELECT') continue;
         const rect = el.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) continue;
-
-        if (el.tagName === 'SELECT') {
-          const opts = Array.from(el.options || []);
-          const match =
-            opts.find((o) => normalize(o.textContent) === target) ||
-            opts.find((o) => normalize(o.value) === target) ||
-            opts.find((o) => normalize(o.textContent).includes(target));
-          if (!match) return { ok: false, reason: 'option-not-found' };
-          el.value = match.value;
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-          el.dispatchEvent(new Event('blur', { bubbles: true }));
-          return {
-            ok: true,
-            selectedText: (match.textContent || '').trim(),
-            selectedValue: match.value,
-          };
-        }
-
-        el.focus();
-        el.value = desired;
-        el.dispatchEvent(new Event('input', { bubbles: true }));
+        const opts = Array.from(el.options || []);
+        const match =
+          opts.find((o) => normalize(o.textContent) === target) ||
+          opts.find((o) => normalize(o.value) === target) ||
+          opts.find((o) => normalize(o.textContent).includes(target));
+        if (!match) return { foundSelect: true, ok: false, reason: 'option-not-found' };
+        el.value = match.value;
         el.dispatchEvent(new Event('change', { bubbles: true }));
         el.dispatchEvent(new Event('blur', { bubbles: true }));
-        return { ok: true, selectedText: desired, selectedValue: desired };
+        return {
+          foundSelect: true,
+          ok: true,
+          selectedText: (match.textContent || '').trim(),
+        };
       }
-      return { ok: false, reason: 'field-not-found' };
+      return { foundSelect: false };
     },
-    candidateSelectors,
+    nativeSelectors,
     desiredText
   );
+
+  if (nativeRes.foundSelect) {
+    return nativeRes;
+  }
+
+  // 2) Flujo PrimeNG <p-dropdown>
+  const opened = await page.evaluate((hints) => {
+    const normalize = (v) =>
+      String(v || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toUpperCase();
+
+    const dropdowns = Array.from(document.querySelectorAll('p-dropdown')).filter((dd) => {
+      const r = dd.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) return false;
+      if (dd.classList.contains('p-disabled') || dd.querySelector('.p-disabled')) {
+        return false;
+      }
+      return true;
+    });
+
+    if (dropdowns.length === 0) return { ok: false, reason: 'dropdown-not-found' };
+
+    let target = null;
+    for (const h of hints || []) {
+      const hn = normalize(h);
+      target = dropdowns.find((dd) => normalize(dd.innerText).includes(hn));
+      if (target) break;
+    }
+    if (!target) {
+      target = dropdowns[0];
+    }
+
+    const prevText = (target.innerText || '').trim();
+    const trigger = target.querySelector('.p-dropdown-trigger, .p-dropdown-label') || target;
+    trigger.click();
+    return { ok: true, prevText };
+  }, matcherHints);
+
+  if (!opened.ok) {
+    return { ok: false, reason: opened.reason || 'dropdown-not-found' };
+  }
+
+  await page
+    .waitForFunction(
+      () =>
+        document.querySelectorAll('.p-dropdown-item, li[role="option"], p-dropdownitem li')
+          .length > 0,
+      { timeout: 4000 }
+    )
+    .catch(() => {});
+  await browser.waitMs(250);
+
+  const pickRes = await page.evaluate((desired) => {
+    const normalize = (v) =>
+      String(v || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toUpperCase();
+    const target = normalize(desired);
+    const items = Array.from(
+      document.querySelectorAll('.p-dropdown-item, li[role="option"], p-dropdownitem li')
+    ).filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+
+    const match =
+      items.find((li) => normalize(li.innerText) === target) ||
+      items.find((li) => normalize(li.innerText).includes(target));
+
+    if (!match) {
+      return {
+        ok: false,
+        reason: 'option-not-found',
+        available: items.map((i) => i.innerText.trim()),
+      };
+    }
+    match.click();
+    return { ok: true, selectedText: (match.innerText || '').trim() };
+  }, desiredText);
+
+  await browser.waitMs(500);
+  return pickRes;
 }
 
 async function readPageMessages(page) {
   return page.evaluate(
-    (errSels, msgCfg) => {
-      const parts = [];
+    (errSels, successSels, msgCfg) => {
+      const alerts = [];
       for (const sel of errSels) {
         document.querySelectorAll(sel).forEach((el) => {
           const t = (el.innerText || '').trim();
-          if (t) parts.push(t);
+          if (t) alerts.push(t);
         });
       }
+      const successAlerts = [];
+      for (const sel of successSels) {
+        document.querySelectorAll(sel).forEach((el) => {
+          const t = (el.innerText || '').trim();
+          if (t) successAlerts.push(t);
+        });
+      }
+      const toastTexts = Array.from(
+        document.querySelectorAll('.p-toast-message, .p-message')
+      )
+        .map((el) => (el.innerText || '').trim())
+        .filter(Boolean);
+
       const bodyText = document.body ? document.body.innerText : '';
-      const lower = bodyText.toLowerCase();
-      const hasSuccess = (msgCfg.successIndicators || []).some((ind) =>
-        lower.includes(ind.toLowerCase())
-      );
+      const lower = (bodyText + '\n' + toastTexts.join('\n')).toLowerCase();
+      const hasSuccess =
+        successAlerts.length > 0 ||
+        (msgCfg.successIndicators || []).some((ind) =>
+          lower.includes(ind.toLowerCase())
+        );
       const matchedNotFound = (msgCfg.notFoundIndicators || []).find((ind) =>
         lower.includes(ind.toLowerCase())
       );
       return {
-        alerts: parts,
+        alerts,
+        successAlerts,
+        toastTexts,
         hasSuccess,
         matchedNotFound: matchedNotFound || null,
         bodyText,
       };
     },
     selectors.LOGIN.errorIndicator,
+    selectors.LOGIN.successToastIndicator || [],
     selectors.MESSAGES
   );
 }
@@ -250,9 +469,10 @@ async function readAndSelectFirstAvailablePaper(page, minQuantity = 5) {
             .map((th) => normalize(th.innerText))
             .join(' | ');
           if (
-            headersText.includes('unidad') ||
-            headersText.includes('cantidad') ||
-            headersText.includes('serie')
+            headersText.includes('fecha de ingreso') ||
+            (headersText.includes('unidad') &&
+              headersText.includes('cantidad') &&
+              headersText.includes('serie'))
           ) {
             targetTable = tbl;
             break;
@@ -292,9 +512,11 @@ async function readAndSelectFirstAvailablePaper(page, minQuantity = 5) {
       }
 
       const firstRow = rows[0];
-      const cells = Array.from(firstRow.querySelectorAll('td')).map((td) =>
-        (td.innerText || '').trim()
-      );
+      const cells = Array.from(firstRow.querySelectorAll('td')).map((td) => {
+        const innerDiv = td.querySelector('.celdas-alineadas-izquierda');
+        if (innerDiv) return (innerDiv.innerText || innerDiv.textContent || '').trim();
+        return (td.innerText || td.textContent || '').trim();
+      });
 
       const findCol = (keywords, fallbackIdx) => {
         const idx = headerCells.findIndex((h) =>
@@ -303,12 +525,12 @@ async function readAndSelectFirstAvailablePaper(page, minQuantity = 5) {
         return idx >= 0 ? idx : fallbackIdx;
       };
 
-      const unitIdx = findCol(['unidad'], 3);
-      const qtyIdx = findCol(['cantidad'], 4);
-      const serieIdx = findCol(['serie'], 5);
-      const initIdx = findCol(['inicial'], 6);
-      const finalIdx = findCol(['final'], 7);
-      const tipoIdx = findCol(['tipo'], 2);
+      const unitIdx = findCol(['unidad'], 4);
+      const qtyIdx = findCol(['cantidad'], 5);
+      const serieIdx = findCol(['serie'], 6);
+      const initIdx = findCol(['inicial'], 7);
+      const finalIdx = findCol(['final'], 8);
+      const tipoIdx = findCol(['tipo'], 3);
 
       return {
         found: true,
@@ -343,7 +565,7 @@ async function readAndSelectFirstAvailablePaper(page, minQuantity = 5) {
     };
   }
 
-  // Seleccionar el primer registro completo solo cuando la cantidad disponible >= minQuantity
+  // Seleccionar el primer registro completo (PrimeNG p-tableradiobutton o fila HTML)
   await page.evaluate((tableSels, emptyIndicators) => {
     const normalize = (v) =>
       String(v || '')
@@ -362,9 +584,8 @@ async function readAndSelectFirstAvailablePaper(page, minQuantity = 5) {
           .map((th) => normalize(th.innerText))
           .join(' | ');
         if (
-          !headersText.includes('unidad') &&
-          !headersText.includes('cantidad') &&
-          !headersText.includes('serie')
+          !headersText.includes('fecha de ingreso') &&
+          !(headersText.includes('unidad') && headersText.includes('cantidad'))
         ) {
           continue;
         }
@@ -379,10 +600,13 @@ async function readAndSelectFirstAvailablePaper(page, minQuantity = 5) {
         if (rows.length > 0) {
           const firstRow = rows[0];
           const radioOrCheck = firstRow.querySelector(
-            'input[type="radio"], input[type="checkbox"]'
+            '.p-radiobutton-box, .p-checkbox-box, input[type="radio"], input[type="checkbox"]'
           );
-          if (radioOrCheck) radioOrCheck.click();
-          firstRow.click();
+          if (radioOrCheck) {
+            radioOrCheck.click();
+          } else {
+            firstRow.click();
+          }
           return;
         }
       }
@@ -432,17 +656,94 @@ async function clickOutsideFields(page) {
   }, selectors.FORM.blurTargetSelectors);
 }
 
+async function waitForButtonEnabled(page, labelText, candidateSelectors, timeoutMs = 5000) {
+  const target = normText(labelText);
+  try {
+    await page.waitForFunction(
+      (sels, t) => {
+        const normalize = (v) =>
+          String(v || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase();
+        for (const s of sels || []) {
+          const el = document.querySelector(s);
+          if (
+            el &&
+            el.getBoundingClientRect().width > 0 &&
+            !el.disabled &&
+            !el.classList.contains('p-disabled')
+          ) {
+            return true;
+          }
+        }
+        return Array.from(document.querySelectorAll('button')).some((b) => {
+          const r = b.getBoundingClientRect();
+          return (
+            r.width > 0 &&
+            r.height > 0 &&
+            normalize(b.innerText) === t &&
+            !b.disabled &&
+            !b.classList.contains('p-disabled')
+          );
+        });
+      },
+      { timeout: timeoutMs },
+      candidateSelectors,
+      target
+    );
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 async function countAddedRows(page) {
-  return page.evaluate((sels) => {
+  return page.evaluate((sels, emptyIndicators) => {
+    const normalize = (v) =>
+      String(v || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+
+    const isRealRow = (tr) => {
+      const txt = normalize(tr.innerText);
+      if (!txt) return false;
+      if ((emptyIndicators || []).some((ind) => txt.includes(normalize(ind)))) {
+        return false;
+      }
+      return tr.querySelectorAll('td').length > 0;
+    };
+
     for (const sel of sels) {
-      const rows = Array.from(document.querySelectorAll(sel)).filter((tr) => {
-        const txt = (tr.innerText || '').trim().toLowerCase();
-        return txt && !txt.includes('no se han encontrado') && !txt.includes('sin registros');
-      });
+      const rows = Array.from(document.querySelectorAll(sel)).filter(isRealRow);
       if (rows.length > 0) return rows.length;
     }
+
+    // Buscar dinámicamente la tabla "Listado Papelería Asignada" (tiene tipo/unidad/cantidad sin fecha de ingreso)
+    const tables = Array.from(document.querySelectorAll('table')).filter((tbl) => {
+      const r = tbl.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+    for (const tbl of tables) {
+      const headersText = Array.from(tbl.querySelectorAll('thead th, tr th'))
+        .map((th) => normalize(th.innerText))
+        .join(' | ');
+      if (
+        headersText.includes('tipo') &&
+        headersText.includes('unidad') &&
+        headersText.includes('cantidad') &&
+        !headersText.includes('fecha de ingreso')
+      ) {
+        return Array.from(tbl.querySelectorAll('tbody tr')).filter(isRealRow).length;
+      }
+    }
     return 0;
-  }, selectors.FORM.addedRowsSelectors);
+  }, selectors.FORM.addedRowsSelectors, selectors.MESSAGES.emptyTableIndicators);
 }
 
 function validateWorkerConfig(workerCfg, url) {
@@ -499,11 +800,10 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
       throw new errors.SuperFlexLoginFailedError(loginRes.error);
     }
 
-    // 2) Navegar por el menú: Producto-servicio -> Administración De Papelería -> 5-asignar Papelería
+    // 2) Navegar por el menú: PRODUCTO-SERVICIO -> ADMINISTRACIÓN DE PAPELERIA -> 5-Asignar papelería
     try {
       await navigateMenuPath(page);
     } catch (navErr) {
-      // Si la sesión expiró justo al navegar, intentar re-login 1 vez
       if (await session.isLoginPage(page)) {
         logger.warn('Sesión expirada al navegar menú; reintentando login', {
           requestId,
@@ -536,13 +836,14 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
         'No se encontró el botón Crear en 5-asignar Papelería.'
       );
     }
-    await brw.waitMs(500);
+    await brw.waitMs(1200);
 
-    // Tipo movimientos (*) = OFICINA - USUARIO
-    const movRes = await selectOptionByLabelOrValue(
+    // Tipo movimientos (*) = OFICINA - USUARIO (p-dropdown o <select>)
+    const movRes = await selectNativeOrPrimeDropdown(
       page,
       selectors.FORM.movementTypeSelectors,
-      selectors.FORM.movementTypeValue
+      selectors.FORM.movementTypeValue,
+      ['Seleccione el tipo de movimiento', 'OFICINA - USUARIO']
     );
     if (!movRes.ok) {
       throw new errors.SuperFlexError(
@@ -550,7 +851,7 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
         `No se pudo seleccionar Tipo movimientos "${selectors.FORM.movementTypeValue}".`
       );
     }
-    await brw.waitMs(250);
+    await brw.waitMs(800);
 
     // Destino (*) = documento + ENTER
     const destSel = await session.firstVisibleSelector(
@@ -563,26 +864,62 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
         'No se encontró el campo Destino (*) en el formulario.'
       );
     }
+    const cleanDoc = String(document).trim();
     await page.click(destSel, { clickCount: 3 });
     await page.keyboard.press('Backspace');
-    await page.type(destSel, String(document).trim(), { delay: 30 });
+    await page.type(destSel, cleanDoc, { delay: 30 });
     await page.keyboard.press('Enter');
-    await brw.waitMs(800);
-    await brw.settle(page, 5000);
 
-    // Verificar si SuperFlex reportó que el documento no existe
+    // Esperar a que resuelva el destino (ej. "38668841 - 30331 - NOMBRE...") o aparezca alerta/toast
+    await page
+      .waitForFunction(
+        (sel, doc, notFoundList) => {
+          const inp = document.querySelector(sel);
+          if (inp && inp.value && inp.value.trim().length > doc.length) {
+            return true;
+          }
+          const toasts = Array.from(
+            document.querySelectorAll('.p-toast-message, .p-message, [role="alert"], .ui-messages-error')
+          )
+            .map((e) => (e.innerText || '').toLowerCase())
+            .join('\n');
+          return (notFoundList || []).some((ind) => toasts.includes(ind.toLowerCase()));
+        },
+        { timeout: 6000 },
+        destSel,
+        cleanDoc,
+        selectors.MESSAGES.notFoundIndicators
+      )
+      .catch(() => {});
+    await brw.waitMs(500);
+    await brw.settle(page, 4000);
+
+    // Verificar si SuperFlex reportó documento inexistente o Destino no resolvió en PrimeNG
     const afterEnterMsgs = await readPageMessages(page);
-    if (afterEnterMsgs.matchedNotFound || afterEnterMsgs.alerts.some((a) => /no existe|no encontrado/i.test(a))) {
-      throw new errors.SuperFlexDocumentNotFoundError(document);
+    if (
+      afterEnterMsgs.matchedNotFound ||
+      afterEnterMsgs.alerts.some((a) => /no existe|no encontrado|no se encuentra/i.test(a))
+    ) {
+      throw new errors.SuperFlexDocumentNotFoundError(cleanDoc);
+    }
+    const destState = await page.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      return {
+        value: el ? el.value.trim() : '',
+        isInvalid: el ? el.classList.contains('ng-invalid') : false,
+      };
+    }, destSel);
+    if (destSel.includes('placeholder="Destino"') && destState.isInvalid && destState.value === cleanDoc) {
+      throw new errors.SuperFlexDocumentNotFoundError(cleanDoc);
     }
 
-    // 4) Listado Papelería Disponible -> validar registros y cantidad >= 5 antes de asignar
+    // 4) Listado Papelería Disponible -> validar registros y cantidad >= 5 antes de seleccionar
     const paperRes = await readAndSelectFirstAvailablePaper(page, targetQty);
     if (!paperRes.found) {
       if (paperRes.reason === 'empty') {
         throw new errors.SuperFlexNoPaperAvailableError();
       }
-      throw new errors.SuperFlexDocumentNotFoundError(document);
+      throw new errors.SuperFlexDocumentNotFoundError(cleanDoc);
     }
 
     const record = paperRes.record;
@@ -594,13 +931,14 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
       logger.warn('Papelería disponible insuficiente para asignar', {
         requestId,
         company,
-        document,
+        document: cleanDoc,
         availableQuantity: record.availableQuantity,
         requiredQuantity: targetQty,
       });
       throw new errors.SuperFlexNoPaperAvailableError();
     }
-    await brw.waitMs(400);
+    await brw.waitMs(800);
+
     const unitCfg = determineAssignmentConfig(record.unitDetected, targetQty);
     if (!unitCfg.ok) {
       throw new errors.SuperFlexUnsupportedUnitError(record.unitDetected);
@@ -608,25 +946,41 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
 
     // 5) Datos de asignación: ROLLO (sin cambio) o CAJA -> cambiar a ROLLO; Cantidad = 5
     if (unitCfg.shouldChangeUnit) {
-      const unitChange = await selectOptionByLabelOrValue(
+      const unitChange = await selectNativeOrPrimeDropdown(
         page,
         selectors.FORM.unitSelectors,
-        unitCfg.targetUnit
+        unitCfg.targetUnit,
+        ['CAJA', 'Unidad de medida']
       );
-      if (!unitChange.ok || !String(unitChange.selectedText || '').toUpperCase().includes('ROLLO')) {
+      if (
+        !unitChange.ok ||
+        !String(unitChange.selectedText || '').toUpperCase().includes('ROLLO')
+      ) {
         throw new errors.SuperFlexAddFailedError(
           'No fue posible cambiar Unidad de medida de CAJA a ROLLO.'
         );
       }
-      await brw.waitMs(250);
+      await brw.waitMs(400);
     }
 
     await fillQuantity(page, unitCfg.quantity);
-    await brw.waitMs(250);
-
-    // 6) Clic fuera -> Adicionar -> verificar agregado -> Guardar -> validar confirmación
-    await clickOutsideFields(page);
     await brw.waitMs(300);
+
+    // 6) Clic fuera -> esperar Adicionar habilitado -> Adicionar -> verificar agregado -> Guardar -> validar confirmación
+    await clickOutsideFields(page);
+    await brw.waitMs(400);
+
+    const addReady = await waitForButtonEnabled(
+      page,
+      selectors.FORM.addButtonText,
+      selectors.FORM.addButtonSelectors,
+      5000
+    );
+    if (!addReady) {
+      throw new errors.SuperFlexAddFailedError(
+        'El botón Adicionar permaneció deshabilitado tras diligenciar la cantidad.'
+      );
+    }
 
     const beforeAdded = await countAddedRows(page);
     const addClicked = await clickByTextOrSelectors(
@@ -637,10 +991,27 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
     if (!addClicked) {
       throw new errors.SuperFlexAddFailedError('No se encontró el botón Adicionar.');
     }
-    await brw.waitMs(600);
+
+    await page
+      .waitForFunction(
+        (prev) => {
+          const rows = Array.from(document.querySelectorAll('table tbody tr')).filter((tr) => {
+            const t = (tr.innerText || '').trim().toLowerCase();
+            return t && !t.includes('no hay registros') && !t.includes('no se han encontrado');
+          });
+          return rows.length > prev;
+        },
+        { timeout: 5000 },
+        beforeAdded
+      )
+      .catch(() => {});
+    await brw.waitMs(500);
 
     const addMsgs = await readPageMessages(page);
-    if (addMsgs.alerts.length > 0 && addMsgs.alerts.some((a) => /error|inválid|invalid/i.test(a))) {
+    if (
+      addMsgs.alerts.length > 0 &&
+      addMsgs.alerts.some((a) => /error|inválid|invalid/i.test(a))
+    ) {
       throw new errors.SuperFlexAddFailedError(addMsgs.alerts.join(' | '));
     }
 
@@ -648,6 +1019,18 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
     if (afterAdded <= beforeAdded && afterAdded === 0) {
       throw new errors.SuperFlexAddFailedError(
         'No se pudo confirmar que el registro se agregó al listado tras pulsar Adicionar.'
+      );
+    }
+
+    const saveReady = await waitForButtonEnabled(
+      page,
+      selectors.FORM.saveButtonText,
+      selectors.FORM.saveButtonSelectors,
+      5000
+    );
+    if (!saveReady) {
+      throw new errors.SuperFlexSaveFailedError(
+        'El botón Guardar permaneció deshabilitado después de adicionar.'
       );
     }
 
@@ -659,11 +1042,34 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
     if (!saveClicked) {
       throw new errors.SuperFlexSaveFailedError('No se encontró el botón Guardar.');
     }
-    await brw.waitMs(900);
-    await brw.settle(page, 6000);
+
+    await page
+      .waitForFunction(
+        (successInds, errInds) => {
+          const txt = (document.body ? document.body.innerText : '').toLowerCase();
+          const hasSuccessToast = !!document.querySelector(
+            '.p-toast-message-success, .p-message-success, .alert-success'
+          );
+          const hasErrToast = !!document.querySelector(
+            '.p-toast-message-error, .p-message-error, .ui-messages-error'
+          );
+          if (hasSuccessToast || hasErrToast) return true;
+          if ((successInds || []).some((i) => txt.includes(i.toLowerCase()))) return true;
+          return (errInds || []).some((i) => txt.includes(i.toLowerCase()));
+        },
+        { timeout: 10000 },
+        selectors.MESSAGES.successIndicators,
+        ['no fue posible', 'error al guardar']
+      )
+      .catch(() => {});
+    await brw.waitMs(600);
+    await brw.settle(page, 5000);
 
     const saveMsgs = await readPageMessages(page);
-    if (saveMsgs.alerts.length > 0 && saveMsgs.alerts.some((a) => /error|fall|no fue posible/i.test(a))) {
+    if (
+      saveMsgs.alerts.length > 0 &&
+      saveMsgs.alerts.some((a) => /error|fall|no fue posible/i.test(a))
+    ) {
       throw new errors.SuperFlexSaveFailedError(saveMsgs.alerts.join(' | '));
     }
     if (!saveMsgs.hasSuccess) {
@@ -675,7 +1081,7 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
     logger.info('Asignación SuperFlex completada', {
       requestId,
       company,
-      document,
+      document: cleanDoc,
       mac,
       unitDetected: unitCfg.sourceUnit,
       quantityAssigned: unitCfg.quantity,
@@ -684,7 +1090,7 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
     return {
       ok: true,
       company,
-      document: String(document).trim(),
+      document: cleanDoc,
       mac,
       paper: {
         tipoPapeleria: record.tipoPapeleria,

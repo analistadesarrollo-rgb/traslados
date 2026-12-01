@@ -26,11 +26,19 @@ function parseAvailableQuantity(raw) {
   return Number.isFinite(n) ? n : null;
 }
 
-function hasSufficientPaperQuantity(raw, minQuantity = 5) {
+function hasSufficientPaperQuantity(raw, minQuantity = 5, unitOfMeasure = null) {
   const quantity = parseAvailableQuantity(raw);
+  const unit = String(unitOfMeasure || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toUpperCase();
+  // Una CAJA contiene varios rollos: basta con al menos 1 caja disponible.
+  const effectiveMin = unit === 'CAJA' ? 1 : minQuantity;
   return {
-    ok: quantity !== null && quantity >= minQuantity,
+    ok: quantity !== null && quantity >= effectiveMin,
     quantity,
+    requiredQuantity: effectiveMin,
   };
 }
 
@@ -619,7 +627,8 @@ async function readAndSelectFirstAvailablePaper(page, minQuantity = 5) {
 
   const qtyCheck = hasSufficientPaperQuantity(
     res.record.availableQuantity,
-    minQuantity
+    minQuantity,
+    res.record.unitDetected
   );
   if (!qtyCheck.ok) {
     return {
@@ -1032,15 +1041,17 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
     const record = paperRes.record;
     const qtyCheck = hasSufficientPaperQuantity(
       record.availableQuantity,
-      targetQty
+      targetQty,
+      record.unitDetected
     );
     if (paperRes.insufficientQuantity || !qtyCheck.ok) {
       logger.warn('Papelería disponible insuficiente para asignar', {
         requestId,
         company,
         document: cleanDoc,
+        unitDetected: record.unitDetected,
         availableQuantity: record.availableQuantity,
-        requiredQuantity: targetQty,
+        requiredQuantity: qtyCheck.requiredQuantity,
       });
       throw new errors.SuperFlexNoPaperAvailableError();
     }

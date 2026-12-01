@@ -124,3 +124,13 @@ test('parseAvailableQuantity y hasSufficientPaperQuantity validan cantidad míni
   assert.equal(hasSufficientPaperQuantity('0', 5).ok, false);
   assert.equal(hasSufficientPaperQuantity('', 5).ok, false);
 });
+
+test('hasSufficientPaperQuantity acepta 1 CAJA (contiene varios rollos) y exige 5 ROLLOS', () => {
+  assert.equal(hasSufficientPaperQuantity('1', 5, 'CAJA').ok, true);
+  assert.equal(hasSufficientPaperQuantity('1', 5, 'caja').requiredQuantity, 1);
+  assert.equal(hasSufficientPaperQuantity('0', 5, 'CAJA').ok, false);
+  assert.equal(hasSufficientPaperQuantity('', 5, 'CAJA').ok, false);
+  assert.equal(hasSufficientPaperQuantity('4', 5, 'ROLLO').ok, false);
+  assert.equal(hasSufficientPaperQuantity('5', 5, 'ROLLO').ok, true);
+  assert.equal(hasSufficientPaperQuantity('17', 5, 'ROLLO').requiredQuantity, 5);
+});

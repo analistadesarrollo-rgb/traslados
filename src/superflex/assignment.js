@@ -219,6 +219,27 @@ async function navigateMenuPath(page) {
   }
 
   for (const item of [rootMenu, subMenu, leafMenu]) {
+    await page
+      .waitForFunction(
+        (targetText) => {
+          const normalize = (v) =>
+            String(v || '')
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .toLowerCase();
+          const t = normalize(targetText);
+          return Array.from(document.querySelectorAll('a, button, span, li')).some((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && normalize(el.innerText) === t;
+          });
+        },
+        { timeout: 6000 },
+        item
+      )
+      .catch(() => {});
+
     const ok = await clickByTextOrSelectors(page, [], item);
     if (!ok) {
       throw new errors.SuperFlexError(
@@ -1119,26 +1140,39 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
 
     await dismissToasts(page);
     const startedOnCreate = /\/crear-datos/i.test(page.url() || '');
+    const ignoredSaveEndpoints = [
+      'consultar-movimientos',
+      'consultar-papeleria',
+      'caja-oficina',
+      'validarToken',
+      'fecha-hora',
+      'api-ms-admin-security/menu',
+      'validar-acceso',
+      '/buscador/',
+    ];
     let saveApiError = null;
     let saveApiSuccess = false;
     const onSaveResponse = async (res) => {
       try {
         const u = res.url();
         if (!u.includes('/mt-api/')) return;
+        if (ignoredSaveEndpoints.some((frag) => u.includes(frag))) return;
         const method = res.request().method();
-        if (res.status() >= 400) {
+        if ((method === 'POST' || method === 'PUT') && res.status() >= 200 && res.status() < 300 && u.includes('papeleria')) {
+          saveApiSuccess = true;
+          logger.info('Respuesta exitosa de guardado en SuperFlex', {
+            requestId,
+            company,
+            status: res.status(),
+            url: u,
+          });
+          return;
+        }
+        if (res.status() >= 400 && !saveApiSuccess) {
           const data = await res.json().catch(() => null);
           if (data && data.mensaje && !saveApiError) {
             saveApiError = String(data.mensaje).trim();
           }
-          return;
-        }
-        if (
-          (method === 'POST' || method === 'PUT') &&
-          u.includes('asignar-papeleria') &&
-          !u.includes('consultar-')
-        ) {
-          saveApiSuccess = true;
         }
       } catch {
         // ignorar errores leyendo respuesta de guardado
@@ -1183,17 +1217,19 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
     }
 
     const saveMsgs = await readPageMessages(page);
-    if (saveApiError) {
-      throw new errors.SuperFlexSaveFailedError(saveApiError);
-    }
-    if (!saveMsgs.hasSuccess && saveMsgs.alerts.length > 0) {
-      throw new errors.SuperFlexSaveFailedError(saveMsgs.alerts.join(' | '));
-    }
     const leftCreatePage = startedOnCreate && !/\/crear-datos/i.test(page.url() || '');
     const saveConfirmed =
-      saveMsgs.hasSuccess ||
-      (saveApiSuccess && leftCreatePage && saveMsgs.alerts.length === 0);
+      (saveApiSuccess && (leftCreatePage || saveMsgs.hasSuccess)) ||
+      (leftCreatePage && !saveApiError) ||
+      saveMsgs.hasSuccess;
+
     if (!saveConfirmed) {
+      if (saveApiError) {
+        throw new errors.SuperFlexSaveFailedError(saveApiError);
+      }
+      if (!saveMsgs.hasSuccess && saveMsgs.alerts.length > 0) {
+        throw new errors.SuperFlexSaveFailedError(saveMsgs.alerts.join(' | '));
+      }
       throw new errors.SuperFlexSaveFailedError(
         'SuperFlex no mostró mensaje de confirmación tras pulsar Guardar.'
       );

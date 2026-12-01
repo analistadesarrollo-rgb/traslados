@@ -32,12 +32,24 @@ function resolveChromePath() {
   return config.automation.chromePath;
 }
 
+function cleanProfileLocks(profileDir) {
+  if (!profileDir) return;
+  for (const name of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+    try {
+      fs.rmSync(path.join(profileDir, name), { force: true });
+    } catch {
+      // ignorar si no existe o no se puede eliminar
+    }
+  }
+}
+
 async function getBrowser() {
   const puppeteer = require('puppeteer');
   if (browser && browser.isConnected()) return browser;
 
   const profileDir = config.superflex.worker.profileDir;
   fs.mkdirSync(profileDir, { recursive: true });
+  cleanProfileLocks(profileDir);
   const executablePath = resolveChromePath();
 
   logger.info('Lanzando navegador SuperFlex', {
@@ -136,6 +148,7 @@ module.exports = {
   closeBrowser,
   isLaunched,
   captureEvidence,
+  cleanProfileLocks,
   waitMs,
   settle,
 };

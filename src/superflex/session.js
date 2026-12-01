@@ -142,42 +142,70 @@ async function performLogin(page, { user, password, timeoutMs }) {
   await page.type(passSel, String(password), { delay: 25 });
   await waitMs(200);
 
-  await clickLoginSubmit(page);
+  if ((page.url() || '').includes('codesa.com.co')) {
+    await page
+      .waitForFunction(
+        () => document.body && document.body.innerText.includes('Version Instalada:'),
+        { timeout: 6000 }
+      )
+      .catch(() => {});
+  }
 
-  // Angular SPA hace transición sin recarga completa del documento: esperar a
-  // salir de /login, aparición de menú/topbar o aparición de alerta de error.
-  await page
-    .waitForFunction(
-      (activeSels, errSels) => {
-        if (!/\/login(?:[?#]|$)/i.test(window.location.href)) return true;
-        const hasVis = (sels) =>
-          (sels || []).some((sel) =>
-            Array.from(document.querySelectorAll(sel)).some((el) => {
-              const r = el.getBoundingClientRect();
-              return r.width > 0 && r.height > 0;
-            })
-          );
-        if (hasVis(activeSels)) return true;
-        return (errSels || []).some((sel) => {
-          const el = document.querySelector(sel);
-          return el && el.innerText && el.innerText.trim().length > 0;
-        });
-      },
-      { timeout: 15000 },
-      selectors.LOGIN.sessionActiveIndicator,
-      selectors.LOGIN.errorIndicator
-    )
-    .catch(() => {});
+  let apiLoginError = null;
+  const onLoginResponse = async (res) => {
+    try {
+      if (res.url().includes('/autenticacion-admin/login') && res.status() >= 400) {
+        const data = await res.json().catch(() => null);
+        if (data && data.mensaje) {
+          apiLoginError = String(data.mensaje).trim();
+        }
+      }
+    } catch {
+      // ignorar errores leyendo respuesta de login
+    }
+  };
 
-  await settle(page, 5000);
-  await waitMs(1000);
+  page.on('response', onLoginResponse);
+  try {
+    await clickLoginSubmit(page);
+
+    // Angular SPA hace transición sin recarga completa del documento: esperar a
+    // salir de /login, aparición de menú/topbar o aparición de alerta de error.
+    await page
+      .waitForFunction(
+        (activeSels, errSels) => {
+          if (!/\/login(?:[?#]|$)/i.test(window.location.href)) return true;
+          const hasVis = (sels) =>
+            (sels || []).some((sel) =>
+              Array.from(document.querySelectorAll(sel)).some((el) => {
+                const r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+              })
+            );
+          if (hasVis(activeSels)) return true;
+          return (errSels || []).some((sel) => {
+            const el = document.querySelector(sel);
+            return el && el.innerText && el.innerText.trim().length > 0;
+          });
+        },
+        { timeout: 15000 },
+        selectors.LOGIN.sessionActiveIndicator,
+        selectors.LOGIN.errorIndicator
+      )
+      .catch(() => {});
+
+    await settle(page, 5000);
+    await waitMs(1000);
+  } finally {
+    page.off('response', onLoginResponse);
+  }
 
   if (await isSessionActive(page)) {
     lastSessionActive = true;
     return { ok: true };
   }
 
-  const errMsg = await readLoginError(page);
+  const errMsg = apiLoginError || (await readLoginError(page));
   lastSessionActive = false;
   return {
     ok: false,

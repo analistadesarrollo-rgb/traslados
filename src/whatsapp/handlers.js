@@ -115,6 +115,17 @@ async function handleIncomingMessage(msg, waClient, state) {
       sendReply: async (replyText) => {
         await waClient.sendMessage(chatId, replyText);
       },
+      sendToPhone: async (targetPhone, alertText) => {
+        const digits = String(targetPhone || '').replace(/[^0-9]/g, '');
+        let targetChatId = `${digits}@c.us`;
+        if (typeof waClient.getNumberId === 'function') {
+          const numberId = await waClient.getNumberId(digits).catch(() => null);
+          if (numberId && numberId._serialized) {
+            targetChatId = numberId._serialized;
+          }
+        }
+        await waClient.sendMessage(targetChatId, alertText);
+      },
     });
     try {
       await waClient.sendMessage(chatId, papResult.text);

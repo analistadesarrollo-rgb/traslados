@@ -81,6 +81,7 @@ router.patch('/users/:id', requireAuth, requireRole('admin'), usersController.up
 router.get('/superflex/macs', requireAuth, requireRole('admin'), superflexController.listMacs);
 router.get('/papeleria', requireAuth, requireRole('admin'), superflexController.listHistory);
 router.get('/password-resets', requireAuth, requireRole('admin'), superflexController.listPasswordResetHistory);
+router.get('/paper-alerts', requireAuth, requireRole('admin'), superflexController.listPaperAlerts);
 
 // Programación de traslados (admin y scheduler)
 router.get('/schedules', requireAuth, schedulesController.listSchedules);

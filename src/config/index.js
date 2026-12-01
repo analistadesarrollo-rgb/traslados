@@ -104,6 +104,21 @@ const config = {
     assignQuantity: intEnv('SUPERFLEX_ASSIGN_QUANTITY', 5),
     trayPort: intEnv('SUPERFLEX_TRAY_PORT', 9494),
     trayHttps: boolEnv('SUPERFLEX_TRAY_HTTPS', false),
+    paperAlerts: {
+      enabled: boolEnv('PAPER_ALERTS_ENABLED', true),
+      recipients: strList('PAPER_ALERT_RECIPIENTS', [
+        '3174420518',
+        '3183663283',
+        '3102422464',
+      ]),
+      countryCode: process.env.PAPER_ALERT_COUNTRY_CODE || '57',
+      lowThresholdRolls: intEnv('PAPER_ALERT_LOW_THRESHOLD', 20),
+      sendDelayMs: intEnv('PAPER_ALERT_SEND_DELAY_MS', 5000),
+      maxRetries: intEnv('PAPER_ALERT_MAX_RETRIES', 3),
+      retryDelayMs: intEnv('PAPER_ALERT_RETRY_DELAY_MS', 10000),
+      ticketsPerRoll: intEnv('SUPERFLEX_TICKETS_PER_ROLL', 500),
+      rollsPerBox: intEnv('SUPERFLEX_ROLLS_PER_BOX', 200),
+    },
     companies: {
       SERVIRED: {
         url: process.env.SUPERFLEX_SERVIRED_URL || 'http://superflex-servired:3001',

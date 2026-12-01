@@ -263,6 +263,48 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 6,
+    name: 'create paper_inventory_alert_state and paper_inventory_alert_logs',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS paper_inventory_alert_state (
+          company TEXT PRIMARY KEY,
+          last_available_rolls INTEGER,
+          low_alert_sent INTEGER NOT NULL DEFAULT 0,
+          exhausted_alert_sent INTEGER NOT NULL DEFAULT 0,
+          low_alert_sent_at TEXT,
+          exhausted_alert_sent_at TEXT,
+          last_checked_at TEXT,
+          updated_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS paper_inventory_alert_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          alert_event_id TEXT NOT NULL,
+          company TEXT NOT NULL,
+          alert_type TEXT NOT NULL,
+          available_rolls INTEGER NOT NULL,
+          recipient_phone TEXT NOT NULL,
+          recipient_order INTEGER NOT NULL,
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          attempts INTEGER NOT NULL DEFAULT 0,
+          message_text TEXT,
+          error_message TEXT,
+          sent_at TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_paper_alert_logs_company
+          ON paper_inventory_alert_logs (company, created_at);
+        CREATE INDEX IF NOT EXISTS idx_paper_alert_logs_event
+          ON paper_inventory_alert_logs (alert_event_id);
+        CREATE INDEX IF NOT EXISTS idx_paper_alert_logs_status
+          ON paper_inventory_alert_logs (status);
+      `);
+    },
+  },
 ];
 
 /**

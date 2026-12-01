@@ -7,6 +7,7 @@ const browser = require('./browser');
 const session = require('./session');
 const trayClient = require('./trayClient');
 const errors = require('./errors');
+const inventoryCalculator = require('./inventoryCalculator');
 
 function parseAvailableQuantity(raw) {
   const s = String(raw === undefined || raw === null ? '' : raw).trim();
@@ -581,15 +582,8 @@ async function readAndSelectFirstAvailablePaper(page, minQuantity = 5) {
       );
 
       if (rows.length === 0) {
-        return { found: false, reason: 'empty' };
+        return { found: false, reason: 'empty', allRecords: [] };
       }
-
-      const firstRow = rows[0];
-      const cells = Array.from(firstRow.querySelectorAll('td')).map((td) => {
-        const innerDiv = td.querySelector('.celdas-alineadas-izquierda');
-        if (innerDiv) return (innerDiv.innerText || innerDiv.textContent || '').trim();
-        return (td.innerText || td.textContent || '').trim();
-      });
 
       const findCol = (keywords, fallbackIdx) => {
         const idx = headerCells.findIndex((h) =>
@@ -605,17 +599,27 @@ async function readAndSelectFirstAvailablePaper(page, minQuantity = 5) {
       const finalIdx = findCol(['final'], 8);
       const tipoIdx = findCol(['tipo'], 3);
 
-      return {
-        found: true,
-        rowCount: rows.length,
-        record: {
+      const allRecords = rows.map((row) => {
+        const cells = Array.from(row.querySelectorAll('td')).map((td) => {
+          const innerDiv = td.querySelector('.celdas-alineadas-izquierda');
+          if (innerDiv) return (innerDiv.innerText || innerDiv.textContent || '').trim();
+          return (td.innerText || td.textContent || '').trim();
+        });
+        return {
           tipoPapeleria: cells[tipoIdx] || '',
           unitDetected: cells[unitIdx] || '',
           availableQuantity: cells[qtyIdx] || '',
           serieAlf: cells[serieIdx] || '',
           numeroInicial: cells[initIdx] || '',
           numeroFinal: cells[finalIdx] || '',
-        },
+        };
+      });
+
+      return {
+        found: true,
+        rowCount: rows.length,
+        record: allRecords[0],
+        allRecords,
       };
     },
     selectors.FORM.availableTableSelectors,
@@ -636,6 +640,7 @@ async function readAndSelectFirstAvailablePaper(page, minQuantity = 5) {
       insufficientQuantity: true,
       parsedQuantity: qtyCheck.quantity,
       record: res.record,
+      allRecords: res.allRecords || [],
     };
   }
 
@@ -914,126 +919,175 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
     await dismissToasts(page);
     await waitForSpinnerGone(page, 6000);
 
-    // Tipo movimientos (*) = OFICINA - USUARIO (p-dropdown o <select>)
-    const movRes = await selectNativeOrPrimeDropdown(
-      page,
-      selectors.FORM.movementTypeSelectors,
-      selectors.FORM.movementTypeValue,
-      ['Seleccione el tipo de movimiento', 'OFICINA - USUARIO']
-    );
-    if (!movRes.ok) {
-      throw new errors.SuperFlexError(
-        'MOVEMENT_TYPE_ERROR',
-        `No se pudo seleccionar Tipo movimientos "${selectors.FORM.movementTypeValue}".`
-      );
-    }
-    await page
-      .waitForFunction(
-        () => {
-          const inp = document.querySelector('input[placeholder*="Origen"]');
-          if (!inp) return true;
-          return !!inp.value && inp.value.trim().length > 0;
-        },
-        { timeout: 8000 }
-      )
-      .catch(() => {});
-    await waitForSpinnerGone(page, 8000);
-    await brw.waitMs(400);
-    await dismissToasts(page);
-
-    // Destino (*) = documento + ENTER
-    const destSel = await session.firstVisibleSelector(
-      page,
-      selectors.FORM.destinationSelectors
-    );
-    if (!destSel) {
-      throw new errors.SuperFlexError(
-        'DESTINATION_NOT_FOUND',
-        'No se encontró el campo Destino (*) en el formulario.'
-      );
-    }
-    await dismissToasts(page);
-    const cleanDoc = String(document).trim();
-    let destinoApiFound = null;
-    const onDestinoResponse = async (res) => {
+    // Escuchar de forma pasiva consultar-papeleria para enriquecer el inventario real
+    let apiPaperRecords = null;
+    const onPaperListResponse = async (res) => {
       try {
-        if (!res.url().includes('/buscador/campo-busqueda')) return;
-        const postData = res.request().postData() || '';
-        if (postData && !postData.includes(cleanDoc) && !postData.includes('USUARIO')) {
-          return;
-        }
+        if (!res.url().includes('consultar-papeleria') || res.status() >= 400) return;
         const data = await res.json().catch(() => null);
-        if (res.status() >= 200 && res.status() < 300 && data && (data.valor || data.campoId)) {
-          destinoApiFound = true;
-        } else if (res.status() >= 400 || (data && data.mensaje && !data.valor)) {
-          destinoApiFound = false;
+        if (data && Array.isArray(data.listado)) {
+          apiPaperRecords = data.listado.map((item) => ({
+            tipoPapeleria: (item.tipoPapeleria && item.tipoPapeleria.nombre) || '',
+            unitDetected: (item.unidadMedida && item.unidadMedida.nombre) || '',
+            availableQuantity: item.cantidad,
+            serieAlf: item.serieAlfanumerica || '',
+            numeroInicial: item.serieNumericaInicial || '',
+            numeroFinal: item.serieNumericaFinal || '',
+          }));
         }
       } catch {
-        // ignorar errores leyendo respuesta de buscador
+        // ignorar errores leyendo listado pasivo
       }
     };
+    if (typeof page.on === 'function') {
+      page.on('response', onPaperListResponse);
+    }
 
-    page.on('response', onDestinoResponse);
+    let paperRes;
     try {
-      await page.click(destSel, { clickCount: 3 });
-      await page.keyboard.press('Backspace');
-      await page.type(destSel, cleanDoc, { delay: 30 });
-      await page.keyboard.press('Enter');
-
-      // Esperar a que resuelva el destino (ej. "38668841 - 30331 - NOMBRE...") o aparezca alerta/toast
+      // Tipo movimientos (*) = OFICINA - USUARIO (p-dropdown o <select>)
+      const movRes = await selectNativeOrPrimeDropdown(
+        page,
+        selectors.FORM.movementTypeSelectors,
+        selectors.FORM.movementTypeValue,
+        ['Seleccione el tipo de movimiento', 'OFICINA - USUARIO']
+      );
+      if (!movRes.ok) {
+        throw new errors.SuperFlexError(
+          'MOVEMENT_TYPE_ERROR',
+          `No se pudo seleccionar Tipo movimientos "${selectors.FORM.movementTypeValue}".`
+        );
+      }
       await page
         .waitForFunction(
-          (sel, doc, notFoundList) => {
-            const inp = document.querySelector(sel);
-            if (inp && inp.value && inp.value.trim().length > doc.length) {
-              return true;
-            }
-            const toasts = Array.from(
-              document.querySelectorAll('.p-toast-message, .p-message, [role="alert"], .ui-messages-error')
-            )
-              .map((e) => (e.innerText || '').trim().toLowerCase())
-              .filter(Boolean)
-              .join('\n');
-            return (notFoundList || []).some((ind) => toasts.includes(ind.toLowerCase()));
+          () => {
+            const inp = document.querySelector('input[placeholder*="Origen"]');
+            if (!inp) return true;
+            return !!inp.value && inp.value.trim().length > 0;
           },
-          { timeout: 10000 },
-          destSel,
-          cleanDoc,
-          selectors.MESSAGES.notFoundIndicators
+          { timeout: 8000 }
         )
         .catch(() => {});
       await waitForSpinnerGone(page, 8000);
-      await brw.waitMs(500);
-      await brw.settle(page, 4000);
-    } finally {
-      page.off('response', onDestinoResponse);
-    }
+      await brw.waitMs(400);
+      await dismissToasts(page);
 
-    // Verificar si SuperFlex reportó documento inexistente o Destino no resolvió en PrimeNG
-    const afterEnterMsgs = await readPageMessages(page);
-    const destState = await page.evaluate((sel) => {
-      const el = document.querySelector(sel);
-      return {
-        value: el ? el.value.trim() : '',
-        isInvalid: el ? el.classList.contains('ng-invalid') : false,
+      // Destino (*) = documento + ENTER
+      const destSel = await session.firstVisibleSelector(
+        page,
+        selectors.FORM.destinationSelectors
+      );
+      if (!destSel) {
+        throw new errors.SuperFlexError(
+          'DESTINATION_NOT_FOUND',
+          'No se encontró el campo Destino (*) en el formulario.'
+        );
+      }
+      await dismissToasts(page);
+      const cleanDoc = String(document).trim();
+      let destinoApiFound = null;
+      const onDestinoResponse = async (res) => {
+        try {
+          if (!res.url().includes('/buscador/campo-busqueda')) return;
+          const postData = res.request().postData() || '';
+          if (postData && !postData.includes(cleanDoc) && !postData.includes('USUARIO')) {
+            return;
+          }
+          const data = await res.json().catch(() => null);
+          if (res.status() >= 200 && res.status() < 300 && data && (data.valor || data.campoId)) {
+            destinoApiFound = true;
+          } else if (res.status() >= 400 || (data && data.mensaje && !data.valor)) {
+            destinoApiFound = false;
+          }
+        } catch {
+          // ignorar errores leyendo respuesta de buscador
+        }
       };
-    }, destSel);
-    const destResolved = destState.value.length > cleanDoc.length && !destState.isInvalid;
-    if (
-      destinoApiFound === false ||
-      (!destResolved &&
-        (afterEnterMsgs.matchedNotFound ||
-          afterEnterMsgs.alerts.some((a) => /no existe|no encontrado|no se encuentra/i.test(a)) ||
-          (destSel.includes('placeholder="Destino"') && destState.isInvalid && destState.value === cleanDoc)))
-    ) {
-      throw new errors.SuperFlexDocumentNotFoundError(cleanDoc);
+
+      page.on('response', onDestinoResponse);
+      try {
+        await page.click(destSel, { clickCount: 3 });
+        await page.keyboard.press('Backspace');
+        await page.type(destSel, cleanDoc, { delay: 30 });
+        await page.keyboard.press('Enter');
+
+        // Esperar a que resuelva el destino (ej. "38668841 - 30331 - NOMBRE...") o aparezca alerta/toast
+        await page
+          .waitForFunction(
+            (sel, doc, notFoundList) => {
+              const inp = document.querySelector(sel);
+              if (inp && inp.value && inp.value.trim().length > doc.length) {
+                return true;
+              }
+              const toasts = Array.from(
+                document.querySelectorAll('.p-toast-message, .p-message, [role="alert"], .ui-messages-error')
+              )
+                .map((e) => (e.innerText || '').trim().toLowerCase())
+                .filter(Boolean)
+                .join('\n');
+              return (notFoundList || []).some((ind) => toasts.includes(ind.toLowerCase()));
+            },
+            { timeout: 10000 },
+            destSel,
+            cleanDoc,
+            selectors.MESSAGES.notFoundIndicators
+          )
+          .catch(() => {});
+        await waitForSpinnerGone(page, 8000);
+        await brw.waitMs(500);
+        await brw.settle(page, 4000);
+      } finally {
+        page.off('response', onDestinoResponse);
+      }
+
+      // Verificar si SuperFlex reportó documento inexistente o Destino no resolvió en PrimeNG
+      const afterEnterMsgs = await readPageMessages(page);
+      const destState = await page.evaluate((sel) => {
+        const el = document.querySelector(sel);
+        return {
+          value: el ? el.value.trim() : '',
+          isInvalid: el ? el.classList.contains('ng-invalid') : false,
+        };
+      }, destSel);
+      const destResolved = destState.value.length > cleanDoc.length && !destState.isInvalid;
+      if (
+        destinoApiFound === false ||
+        (!destResolved &&
+          (afterEnterMsgs.matchedNotFound ||
+            afterEnterMsgs.alerts.some((a) => /no existe|no encontrado|no se encuentra/i.test(a)) ||
+            (destSel.includes('placeholder="Destino"') && destState.isInvalid && destState.value === cleanDoc)))
+      ) {
+        throw new errors.SuperFlexDocumentNotFoundError(cleanDoc);
+      }
+
+      // 4) Listado Papelería Disponible -> validar registros y cantidad antes de seleccionar
+      paperRes = await readAndSelectFirstAvailablePaper(page, targetQty);
+    } finally {
+      if (typeof page.off === 'function') {
+        page.off('response', onPaperListResponse);
+      }
     }
 
-    // 4) Listado Papelería Disponible -> validar registros y cantidad >= 5 antes de seleccionar
-    const paperRes = await readAndSelectFirstAvailablePaper(page, targetQty);
+    const cleanDoc = String(document).trim();
+    const alertCfg = config.superflex.paperAlerts || {};
+    const sourceRecords =
+      Array.isArray(apiPaperRecords) && apiPaperRecords.length > 0
+        ? apiPaperRecords
+        : (paperRes && Array.isArray(paperRes.allRecords) ? paperRes.allRecords : []);
+    const inventorySummary = inventoryCalculator.summarizeInventory(sourceRecords, {
+      ticketsPerRoll: alertCfg.ticketsPerRoll,
+      rollsPerBox: alertCfg.rollsPerBox,
+    });
+
     if (!paperRes.found) {
       if (paperRes.reason === 'empty') {
-        throw new errors.SuperFlexNoPaperAvailableError();
+        throw new errors.SuperFlexNoPaperAvailableError(undefined, {
+          inventory: {
+            confirmed: true,
+            availableRolls: 0,
+            rowCount: 0,
+          },
+        });
       }
       throw new errors.SuperFlexDocumentNotFoundError(cleanDoc);
     }
@@ -1053,7 +1107,13 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
         availableQuantity: record.availableQuantity,
         requiredQuantity: qtyCheck.requiredQuantity,
       });
-      throw new errors.SuperFlexNoPaperAvailableError();
+      throw new errors.SuperFlexNoPaperAvailableError(undefined, {
+        inventory: {
+          confirmed: true,
+          availableRolls: inventorySummary.totalRolls,
+          rowCount: inventorySummary.rowCount,
+        },
+      });
     }
     await brw.waitMs(800);
 
@@ -1246,6 +1306,11 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
       );
     }
 
+    const afterRolls = inventoryCalculator.computePostAssignmentRolls(
+      inventorySummary.totalRolls,
+      unitCfg.quantity
+    );
+
     logger.info('Asignación SuperFlex completada', {
       requestId,
       company,
@@ -1253,6 +1318,8 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
       mac,
       unitDetected: unitCfg.sourceUnit,
       quantityAssigned: unitCfg.quantity,
+      beforeRolls: inventorySummary.totalRolls,
+      availableRollsAfter: afterRolls,
     });
 
     return {
@@ -1269,6 +1336,12 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
         numeroInicial: record.numeroInicial,
         numeroFinal: record.numeroFinal,
       },
+      inventory: {
+        confirmed: true,
+        beforeRolls: inventorySummary.totalRolls,
+        availableRolls: afterRolls,
+        rowCount: inventorySummary.rowCount,
+      },
     };
   } catch (err) {
     if (page) {
@@ -1282,13 +1355,17 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
         code: err.code,
         message: err.message,
       });
-      return {
+      const out = {
         ok: false,
         company,
         mac,
         errorCode: err.code,
         error: err.message,
       };
+      if (err.extra && err.extra.inventory) {
+        out.inventory = err.extra.inventory;
+      }
+      return out;
     }
     const msg = String((err && err.message) || err);
     if (/net::ERR|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|navigation/i.test(msg)) {

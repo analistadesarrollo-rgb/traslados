@@ -1088,6 +1088,184 @@ function countPasswordResetRequests(opts = {}) {
   return row ? row.c : 0;
 }
 
+// ---------------------------------------------------------------------
+// PAPER INVENTORY ALERTS (SuperFlex)
+// ---------------------------------------------------------------------
+
+function getPaperAlertState(company) {
+  const db = getDb();
+  const key = String(company || '').trim().toUpperCase();
+  if (!key) return null;
+  return (
+    db
+      .prepare('SELECT * FROM paper_inventory_alert_state WHERE company = ?')
+      .get(key) || null
+  );
+}
+
+function listPaperAlertStates() {
+  const db = getDb();
+  return db
+    .prepare('SELECT * FROM paper_inventory_alert_state ORDER BY company ASC')
+    .all();
+}
+
+function upsertPaperAlertState(company, fields = {}) {
+  const db = getDb();
+  const key = String(company || '').trim().toUpperCase();
+  const existing = getPaperAlertState(key);
+  const now = nowLocal();
+
+  if (!existing) {
+    db.prepare(
+      `INSERT INTO paper_inventory_alert_state
+         (company, last_available_rolls, low_alert_sent, exhausted_alert_sent,
+          low_alert_sent_at, exhausted_alert_sent_at, last_checked_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      key,
+      fields.last_available_rolls !== undefined ? fields.last_available_rolls : null,
+      fields.low_alert_sent ? 1 : 0,
+      fields.exhausted_alert_sent ? 1 : 0,
+      fields.low_alert_sent_at || null,
+      fields.exhausted_alert_sent_at || null,
+      fields.last_checked_at || now,
+      now
+    );
+    return getPaperAlertState(key);
+  }
+
+  const allowed = [
+    'last_available_rolls',
+    'low_alert_sent',
+    'exhausted_alert_sent',
+    'low_alert_sent_at',
+    'exhausted_alert_sent_at',
+    'last_checked_at',
+  ];
+  const sets = [];
+  const params = [];
+  for (const k of allowed) {
+    if (k in fields) {
+      sets.push(`${k} = ?`);
+      params.push(fields[k]);
+    }
+  }
+  sets.push('updated_at = ?');
+  params.push(now, key);
+  db.prepare(`UPDATE paper_inventory_alert_state SET ${sets.join(', ')} WHERE company = ?`).run(
+    ...params
+  );
+  return getPaperAlertState(key);
+}
+
+function createPaperAlertLog(entry) {
+  const db = getDb();
+  const res = db
+    .prepare(
+      `INSERT INTO paper_inventory_alert_logs
+         (alert_event_id, company, alert_type, available_rolls,
+          recipient_phone, recipient_order, status, attempts,
+          message_text, error_message, sent_at, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      entry.alert_event_id,
+      String(entry.company || '').trim().toUpperCase(),
+      entry.alert_type,
+      Number.isFinite(Number(entry.available_rolls)) ? Number(entry.available_rolls) : 0,
+      entry.recipient_phone,
+      entry.recipient_order,
+      entry.status || 'PENDING',
+      entry.attempts !== undefined ? entry.attempts : 0,
+      entry.message_text || null,
+      entry.error_message || null,
+      entry.sent_at || null,
+      nowLocal()
+    );
+  return res.lastInsertRowid;
+}
+
+function updatePaperAlertLog(id, fields) {
+  const db = getDb();
+  const allowed = ['status', 'attempts', 'error_message', 'sent_at'];
+  const sets = [];
+  const params = [];
+  for (const k of allowed) {
+    if (k in fields) {
+      sets.push(`${k} = ?`);
+      params.push(fields[k]);
+    }
+  }
+  if (sets.length === 0) return false;
+  sets.push('updated_at = ?');
+  params.push(nowLocal(), id);
+  const res = db
+    .prepare(`UPDATE paper_inventory_alert_logs SET ${sets.join(', ')} WHERE id = ?`)
+    .run(...params);
+  return res.changes > 0;
+}
+
+function listPaperAlertLogs(opts = {}) {
+  const db = getDb();
+  const { limit = 100, offset = 0, company, alert_type, status } = opts;
+  const where = [];
+  const params = [];
+  if (company) {
+    where.push('company = ?');
+    params.push(String(company).trim().toUpperCase());
+  }
+  if (alert_type) {
+    where.push('alert_type = ?');
+    params.push(alert_type);
+  }
+  if (status) {
+    where.push('status = ?');
+    params.push(status);
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  params.push(limit, offset);
+  return db
+    .prepare(
+      `SELECT * FROM paper_inventory_alert_logs ${whereSql}
+        ORDER BY id DESC LIMIT ? OFFSET ?`
+    )
+    .all(...params);
+}
+
+function countPaperAlertLogs(opts = {}) {
+  const db = getDb();
+  const { company, alert_type, status } = opts;
+  const where = [];
+  const params = [];
+  if (company) {
+    where.push('company = ?');
+    params.push(String(company).trim().toUpperCase());
+  }
+  if (alert_type) {
+    where.push('alert_type = ?');
+    params.push(alert_type);
+  }
+  if (status) {
+    where.push('status = ?');
+    params.push(status);
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const row = db
+    .prepare(`SELECT COUNT(*) AS c FROM paper_inventory_alert_logs ${whereSql}`)
+    .get(...params);
+  return row ? row.c : 0;
+}
+
+function listPaperAlertLogsByEvent(alertEventId) {
+  const db = getDb();
+  return db
+    .prepare(
+      'SELECT * FROM paper_inventory_alert_logs WHERE alert_event_id = ? ORDER BY recipient_order ASC, id ASC'
+    )
+    .all(alertEventId);
+}
+
 module.exports = {
   // transfer_requests
   createTransferRequest,
@@ -1148,4 +1326,13 @@ module.exports = {
   updatePasswordResetRequest,
   listPasswordResetRequests,
   countPasswordResetRequests,
+  // paper_inventory_alerts
+  getPaperAlertState,
+  listPaperAlertStates,
+  upsertPaperAlertState,
+  createPaperAlertLog,
+  updatePaperAlertLog,
+  listPaperAlertLogs,
+  countPaperAlertLogs,
+  listPaperAlertLogsByEvent,
 };

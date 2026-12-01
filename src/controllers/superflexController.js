@@ -62,8 +62,25 @@ function listPasswordResetHistory(req, res) {
   });
 }
 
+function listPaperAlerts(req, res) {
+  const { page = 1, limit = 50, company, alert_type, status } = req.query;
+  const parsedLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  const offset = (Math.max(1, Number(page) || 1) - 1) * parsedLimit;
+  const filters = {
+    company: company ? String(company).trim().toUpperCase() : undefined,
+    alert_type: alert_type ? String(alert_type).trim().toUpperCase() : undefined,
+    status: status ? String(status).trim().toUpperCase() : undefined,
+  };
+  res.json({
+    states: repo.listPaperAlertStates(),
+    items: repo.listPaperAlertLogs({ ...filters, limit: parsedLimit, offset }),
+    total: repo.countPaperAlertLogs(filters),
+  });
+}
+
 module.exports = {
   listMacs,
   listHistory,
   listPasswordResetHistory,
+  listPaperAlerts,
 };

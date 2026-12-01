@@ -5,6 +5,7 @@ const repo = require('../database/repository');
 const logger = require('../logger').child('papeleriaService');
 const validation = require('./papeleriaValidation');
 const superflexClient = require('./superflexClient');
+const paperAlertService = require('./paperAlertService');
 
 /**
  * Servicio de orquestación para solicitudes de "asignar papeleria" desde WhatsApp.
@@ -151,7 +152,9 @@ async function handleIncoming(ctx) {
     rawMessage,
     contactInfo = {},
     sendReply = async () => {},
+    sendToPhone = null,
     client = superflexClient,
+    alertService = paperAlertService,
   } = ctx;
 
   logger.info('Solicitud de papelería recibida', { messageId, phoneNumber });
@@ -334,7 +337,26 @@ async function handleIncoming(ctx) {
         numeroFinal: paper.numeroFinal,
       });
       await safeSendReply(sendReply, reply, requestId);
-      return { ok: true, requestId, result };
+
+      let alertResult = null;
+      if (result.inventory && result.inventory.confirmed) {
+        try {
+          alertResult = await alertService.evaluateAndNotify({
+            company,
+            availableRolls: result.inventory.availableRolls,
+            confirmed: true,
+            sendToPhone,
+          });
+        } catch (alertErr) {
+          logger.error('Error evaluando alerta de inventario tras asignación', {
+            requestId,
+            company,
+            error: alertErr.message,
+          });
+        }
+      }
+
+      return { ok: true, requestId, result, alertResult };
     }
 
     const errorCode = (result && result.errorCode) || 'UNEXPECTED';
@@ -360,7 +382,31 @@ async function handleIncoming(ctx) {
       error: errorMessage,
     });
     await safeSendReply(sendReply, reply, requestId);
-    return { ok: false, requestId, errorCode, error: errorMessage };
+
+    let alertResult = null;
+    if (
+      errorCode === 'NO_PAPER_AVAILABLE' &&
+      result &&
+      result.inventory &&
+      result.inventory.confirmed
+    ) {
+      try {
+        alertResult = await alertService.evaluateAndNotify({
+          company,
+          availableRolls: result.inventory.availableRolls,
+          confirmed: true,
+          sendToPhone,
+        });
+      } catch (alertErr) {
+        logger.error('Error evaluando alerta de agotamiento', {
+          requestId,
+          company,
+          error: alertErr.message,
+        });
+      }
+    }
+
+    return { ok: false, requestId, errorCode, error: errorMessage, alertResult };
   });
 
   // Evitar UnhandledRejection si el caller no espera completionPromise

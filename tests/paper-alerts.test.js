@@ -1,0 +1,302 @@
+'use strict';
+
+process.env.DB_FILE = ':memory:';
+process.env.ADMIN_USER = 'admin';
+process.env.ADMIN_PASSWORD = 'adminpass-test';
+
+const { test, before, after, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+
+const { migrate } = require('../src/database/migrations');
+const { getDb, closeDb } = require('../src/database');
+const repo = require('../src/database/repository');
+const inventoryCalculator = require('../src/superflex/inventoryCalculator');
+const paperAlertService = require('../src/services/paperAlertService');
+const papeleriaService = require('../src/services/papeleriaService');
+
+before(() => {
+  migrate();
+  repo.addAllowedNumber('573001112233', 'Emilse Perlaza - SERVIRED');
+  repo.addAllowedNumber('573009998877', 'Juan David Garzón - MULTIRED');
+});
+
+beforeEach(() => {
+  const db = getDb();
+  db.exec('DELETE FROM paper_inventory_alert_logs');
+  db.exec('DELETE FROM paper_inventory_alert_state');
+});
+
+after(() => {
+  closeDb();
+});
+
+test('inventoryCalculator calcula rollos de ROLLO, CAJA (por rango y fallback) y suma múltiples registros', () => {
+  assert.equal(
+    inventoryCalculator.computeRecordRolls({
+      unitDetected: 'ROLLO',
+      availableQuantity: '148',
+    }),
+    148
+  );
+
+  // CAJA con rango exacto 0005352501..0005452500 = 100,000 tiquetes / 500 = 200 rollos
+  assert.equal(
+    inventoryCalculator.computeRecordRolls({
+      unitDetected: 'CAJA',
+      availableQuantity: '1',
+      numeroInicial: '0005352501',
+      numeroFinal: '0005452500',
+    }),
+    200
+  );
+
+  // CAJA sin rango válido usa fallback rollsPerBox
+  assert.equal(
+    inventoryCalculator.computeRecordRolls(
+      { unitDetected: 'CAJA', availableQuantity: '1' },
+      { rollsPerBox: 180 }
+    ),
+    180
+  );
+
+  const summary = inventoryCalculator.summarizeInventory([
+    {
+      unitDetected: 'CAJA',
+      availableQuantity: '1',
+      numeroInicial: '0005352501',
+      numeroFinal: '0005452500',
+    },
+    { unitDetected: 'ROLLO', availableQuantity: '7' },
+  ]);
+  assert.equal(summary.totalRolls, 207);
+  assert.equal(summary.rowCount, 2);
+  assert.equal(inventoryCalculator.computePostAssignmentRolls(25, 5), 20);
+  assert.equal(inventoryCalculator.computePostAssignmentRolls(3, 5), 0);
+});
+
+test('Escenarios 1 y 2: normal (>20) no alerta; llegar a <=20 envía secuencialmente 1 vez en orden exacto', async () => {
+  const events = [];
+  const baseOpts = {
+    sendDelayMs: 5000,
+    retryDelayMs: 1000,
+    sleep: async (ms) => {
+      events.push(`sleep:${ms}`);
+    },
+  };
+  const sendToPhone = async (phone, text) => {
+    events.push(`send:${phone}`);
+    assert.match(text, /SERVIRED/);
+    assert.match(text, /20 rollos disponibles/);
+  };
+
+  // Escenario 1: 100 rollos -> sin alerta
+  const normal = await paperAlertService.evaluateAndNotify({
+    company: 'SERVIRED',
+    availableRolls: 100,
+    confirmed: true,
+    sendToPhone,
+    options: baseOpts,
+  });
+  assert.equal(normal.action, 'normal');
+  assert.equal(events.length, 0);
+
+  // Escenario 2: baja a 20 rollos -> alerta única secuencial
+  const low = await paperAlertService.evaluateAndNotify({
+    company: 'SERVIRED',
+    availableRolls: 20,
+    confirmed: true,
+    sendToPhone,
+    options: baseOpts,
+  });
+  assert.equal(low.action, 'alert_queued');
+  assert.equal(low.alertType, 'LOW_INVENTORY');
+  await low.deliveryPromise;
+
+  assert.deepEqual(events, [
+    'send:573174420518',
+    'sleep:5000',
+    'send:573183663283',
+    'sleep:5000',
+    'send:573102422464',
+  ]);
+
+  // Solicitud siguiente baja a 15 -> NO repite alerta
+  const repeat = await paperAlertService.evaluateAndNotify({
+    company: 'SERVIRED',
+    availableRolls: 15,
+    confirmed: true,
+    sendToPhone,
+    options: baseOpts,
+  });
+  assert.equal(repeat.action, 'duplicate_suppressed');
+
+  const logs = repo.listPaperAlertLogs({ company: 'SERVIRED' });
+  assert.equal(logs.length, 3);
+  assert.ok(logs.every((l) => l.status === 'SENT' && l.available_rolls === 20));
+});
+
+test('Escenarios 3, 4 y 5: agotamiento único en 10 solicitudes, independencia entre empresas y recuperación', async () => {
+  const sent = [];
+  const opts = { sendDelayMs: 10, retryDelayMs: 10, sleep: async () => {} };
+  const sendToPhone = async (phone, text) => {
+    sent.push({ phone, text });
+  };
+
+  // 10 solicitudes consecutivas con MULTIRED agotada -> 1 sola alerta (3 mensajes)
+  for (let i = 0; i < 10; i += 1) {
+    const res = await paperAlertService.evaluateAndNotify({
+      company: 'MULTIRED',
+      availableRolls: 0,
+      confirmed: true,
+      sendToPhone,
+      options: opts,
+    });
+    if (res.deliveryPromise) await res.deliveryPromise;
+  }
+  assert.equal(sent.length, 3);
+  assert.ok(sent.every((m) => m.text.includes('MULTIRED') && m.text.includes('PAPELERÍA AGOTADA')));
+
+  // SERVIRED independiente: sigue normal y luego cae a 10 -> dispara alerta SERVIRED
+  const srv = await paperAlertService.evaluateAndNotify({
+    company: 'SERVIRED',
+    availableRolls: 10,
+    confirmed: true,
+    sendToPhone,
+    options: opts,
+  });
+  await srv.deliveryPromise;
+  assert.equal(sent.length, 6);
+
+  // Recuperación de MULTIRED > 20 -> restablece banderas para un nuevo ciclo
+  const rec = await paperAlertService.evaluateAndNotify({
+    company: 'MULTIRED',
+    availableRolls: 50,
+    confirmed: true,
+    sendToPhone,
+    options: opts,
+  });
+  assert.equal(rec.action, 'recovered');
+
+  const nextLow = await paperAlertService.evaluateAndNotify({
+    company: 'MULTIRED',
+    availableRolls: 18,
+    confirmed: true,
+    sendToPhone,
+    options: opts,
+  });
+  assert.equal(nextLow.action, 'alert_queued');
+  await nextLow.deliveryPromise;
+  assert.equal(sent.length, 9);
+});
+
+test('Caída directa >20 a 0 envía únicamente EXHAUSTED y reintento parcial no duplica exitosos', async () => {
+  let failOnceForSecond = true;
+  const attemptsByPhone = {};
+  const opts = { sendDelayMs: 5, retryDelayMs: 5, maxRetries: 3, sleep: async () => {} };
+
+  const res = await paperAlertService.evaluateAndNotify({
+    company: 'SERVIRED',
+    availableRolls: 0,
+    confirmed: true,
+    sendToPhone: async (phone) => {
+      attemptsByPhone[phone] = (attemptsByPhone[phone] || 0) + 1;
+      if (phone === '573183663283' && failOnceForSecond) {
+        failOnceForSecond = false;
+        throw new Error('Timeout WhatsApp temporal');
+      }
+    },
+    options: opts,
+  });
+  assert.equal(res.alertType, 'EXHAUSTED');
+  await res.deliveryPromise;
+
+  // 1ero y 3ero solo 1 intento; 2do 2 intentos (reintento controlado)
+  assert.equal(attemptsByPhone['573174420518'], 1);
+  assert.equal(attemptsByPhone['573183663283'], 2);
+  assert.equal(attemptsByPhone['573102422464'], 1);
+
+  // Si luego vuelve con <= 20 antes de recuperarse (>20), sigue sin disparar doble
+  const logs = repo.listPaperAlertLogsByEvent(res.alertEventId);
+  assert.ok(logs.every((l) => l.status === 'SENT'));
+});
+
+test('Errores de conexión/sesión no disparan alertas ni afectan papeleriaService', async () => {
+  const unconfirmed = await paperAlertService.evaluateAndNotify({
+    company: 'SERVIRED',
+    availableRolls: 0,
+    confirmed: false,
+    sendToPhone: async () => {
+      throw new Error('No debe enviarse');
+    },
+  });
+  assert.equal(unconfirmed.action, 'ignored');
+
+  const alertsTriggered = [];
+  const fakeAlertService = {
+    async evaluateAndNotify(args) {
+      alertsTriggered.push(args);
+      return { action: 'alert_queued', deliveryPromise: Promise.resolve() };
+    },
+  };
+
+  // Falla de red -> NO evalúa alertas
+  const netFail = await papeleriaService.handleIncoming({
+    messageId: 'PA-NET-FAIL',
+    phoneNumber: '573001112233',
+    rawMessage: 'asignar papeleria\n38668841',
+    client: {
+      async assignPapeleria() {
+        return { ok: false, errorCode: 'SUPERFLEX_UNREACHABLE', error: 'timeout' };
+      },
+    },
+    alertService: fakeAlertService,
+  });
+  await netFail.completionPromise;
+  assert.equal(alertsTriggered.length, 0);
+
+  // Éxito con inventario <= 20 -> sí evalúa alerta con valor exacto
+  const okLow = await papeleriaService.handleIncoming({
+    messageId: 'PA-OK-LOW',
+    phoneNumber: '573001112233',
+    rawMessage: 'asignar papeleria\n38668841',
+    client: {
+      async assignPapeleria() {
+        return {
+          ok: true,
+          company: 'SERVIRED',
+          document: '38668841',
+          mac: '02:42:AC:19:01:01',
+          paper: { unitDetected: 'ROLLO', quantityAssigned: 5 },
+          inventory: { confirmed: true, beforeRolls: 25, availableRolls: 20, rowCount: 1 },
+        };
+      },
+    },
+    alertService: fakeAlertService,
+  });
+  await okLow.completionPromise;
+  assert.equal(alertsTriggered.length, 1);
+  assert.equal(alertsTriggered[0].availableRolls, 20);
+  assert.equal(alertsTriggered[0].confirmed, true);
+
+  // Agotamiento confirmado -> sí evalúa alerta con 0
+  const noPaper = await papeleriaService.handleIncoming({
+    messageId: 'PA-NO-PAPER',
+    phoneNumber: '573009998877',
+    rawMessage: 'asignar papeleria\n29583747',
+    client: {
+      async assignPapeleria() {
+        return {
+          ok: false,
+          errorCode: 'NO_PAPER_AVAILABLE',
+          error: 'No hay papelería disponible para asignar.',
+          inventory: { confirmed: true, availableRolls: 0, rowCount: 0 },
+        };
+      },
+    },
+    alertService: fakeAlertService,
+  });
+  await noPaper.completionPromise;
+  assert.equal(alertsTriggered.length, 2);
+  assert.equal(alertsTriggered[1].company, 'MULTIRED');
+  assert.equal(alertsTriggered[1].availableRolls, 0);
+});

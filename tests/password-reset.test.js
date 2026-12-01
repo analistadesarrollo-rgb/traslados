@@ -82,6 +82,7 @@ before(() => {
   repo.addAllowedNumber('573001112233', 'Emilse Perlaza - SERVIRED');
   repo.addAllowedNumber('573009998877', 'Juan David Garzón');
   repo.addAllowedNumber('573007776655', 'Usuario Sin Empresa');
+  repo.addAllowedNumber('573008887766', 'Monitoreo - SERVIRED - MULTIRED');
 });
 
 after(() => {
@@ -293,4 +294,83 @@ test('workerServer expone POST /reset-password protegido por token interno', asy
   assert.equal(ok.status, 200);
   assert.equal(ok.body.ok, true);
   assert.equal(ok.body.document, '1112483634');
+});
+
+test('passwordResetService soporta etiqueta dual Monitoreo - SERVIRED - MULTIRED con fallback solo si DOCUMENT_NOT_FOUND', async () => {
+  // 1) Existe en SERVIRED
+  const calls1 = [];
+  const replies1 = [];
+  const r1 = await passwordResetService.handleIncoming({
+    messageId: 'PWD-DUAL-1',
+    phoneNumber: '573008887766',
+    rawMessage: 'Reiniciar usuario\n1112483634',
+    sendReply: async (t) => replies1.push(t),
+    client: {
+      async resetPassword(company, { document }) {
+        calls1.push(company);
+        return { ok: true, company, document, mac: '02:42:AC:19:01:01' };
+      },
+    },
+  });
+  await r1.completionPromise;
+  assert.deepEqual(calls1, ['SERVIRED']);
+  assert.match(replies1[0], /se realizó correctamente/);
+
+  // 2) DOCUMENT_NOT_FOUND en SERVIRED -> continúa en MULTIRED
+  const calls2 = [];
+  const replies2 = [];
+  const r2 = await passwordResetService.handleIncoming({
+    messageId: 'PWD-DUAL-2',
+    phoneNumber: '573008887766',
+    rawMessage: 'Reiniciar usuario\n29583747',
+    sendReply: async (t) => replies2.push(t),
+    client: {
+      async resetPassword(company, { document }) {
+        calls2.push(company);
+        if (company === 'SERVIRED') {
+          return { ok: false, errorCode: 'DOCUMENT_NOT_FOUND', error: 'No encontrado' };
+        }
+        return { ok: true, company, document, mac: '02:42:AC:19:02:02' };
+      },
+    },
+  });
+  await r2.completionPromise;
+  assert.deepEqual(calls2, ['SERVIRED', 'MULTIRED']);
+  assert.match(replies2[0], /29583747 se realizó correctamente/);
+  assert.equal(repo.getPasswordResetRequestById(r2.requestId).company, 'MULTIRED');
+
+  // 3) No encontrado en ninguna de las dos
+  const calls3 = [];
+  const replies3 = [];
+  const r3 = await passwordResetService.handleIncoming({
+    messageId: 'PWD-DUAL-3',
+    phoneNumber: '573008887766',
+    rawMessage: 'Reiniciar usuario\n99999999',
+    sendReply: async (t) => replies3.push(t),
+    client: {
+      async resetPassword(company) {
+        calls3.push(company);
+        return { ok: false, errorCode: 'DOCUMENT_NOT_FOUND', error: 'No existe' };
+      },
+    },
+  });
+  await r3.completionPromise;
+  assert.deepEqual(calls3, ['SERVIRED', 'MULTIRED']);
+  assert.match(replies3[0], /SERVIRED ni en MULTIRED/);
+
+  // 4) Error distinto de DOCUMENT_NOT_FOUND en SERVIRED -> NO intenta MULTIRED
+  const calls4 = [];
+  const r4 = await passwordResetService.handleIncoming({
+    messageId: 'PWD-DUAL-4',
+    phoneNumber: '573008887766',
+    rawMessage: 'Reiniciar usuario\n1112483634',
+    client: {
+      async resetPassword(company) {
+        calls4.push(company);
+        return { ok: false, errorCode: 'RESET_FAILED', error: 'Error interno' };
+      },
+    },
+  });
+  await r4.completionPromise;
+  assert.deepEqual(calls4, ['SERVIRED']);
 });

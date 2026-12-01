@@ -16,6 +16,7 @@ before(() => {
   repo.addAllowedNumber('573001111111', 'Emilse Perlaza - SERVIRED');
   repo.addAllowedNumber('573002222222', 'Juan David Garzón');
   repo.addAllowedNumber('573003333333', 'Contacto Sin Empresa');
+  repo.addAllowedNumber('573004444444', 'Monitoreo - SERVIRED - MULTIRED');
 });
 
 after(() => closeDb());
@@ -257,4 +258,99 @@ test('serializa solicitudes de la misma empresa y permite concurrencia entre emp
   assert.equal(serviredMaxConcurrent, 1);
   assert.ok(timeline.indexOf('end:SERVIRED:11111111') < timeline.indexOf('start:SERVIRED:22222222'));
   assert.ok(timeline.indexOf('end:MULTIRED:33333333') < timeline.indexOf('end:SERVIRED:22222222'));
+});
+
+test('etiqueta dual Monitoreo - SERVIRED - MULTIRED prueba SERVIRED y hace fallback a MULTIRED solo si DOCUMENT_NOT_FOUND', async () => {
+  // Caso 1: existe en SERVIRED -> solo llama SERVIRED
+  const calls1 = [];
+  const replies1 = [];
+  const r1 = await papeleriaService.handleIncoming({
+    messageId: 'PAP-DUAL-1',
+    phoneNumber: '573004444444',
+    rawMessage: 'asignar papeleria\n38668841',
+    sendReply: async (t) => replies1.push(t),
+    client: {
+      async assignPapeleria(company) {
+        calls1.push(company);
+        return {
+          ok: true,
+          company,
+          mac: '02:42:AC:19:01:01',
+          paper: { unitDetected: 'ROLLO', quantityAssigned: 5 },
+        };
+      },
+    },
+  });
+  await r1.completionPromise;
+  assert.deepEqual(calls1, ['SERVIRED']);
+  assert.match(replies1[0], /Empresa: SERVIRED/);
+
+  // Caso 2: DOCUMENT_NOT_FOUND en SERVIRED -> fallback a MULTIRED con éxito
+  const calls2 = [];
+  const replies2 = [];
+  const r2 = await papeleriaService.handleIncoming({
+    messageId: 'PAP-DUAL-2',
+    phoneNumber: '573004444444',
+    rawMessage: 'asignar papeleria\n29583747',
+    sendReply: async (t) => replies2.push(t),
+    client: {
+      async assignPapeleria(company) {
+        calls2.push(company);
+        if (company === 'SERVIRED') {
+          return {
+            ok: false,
+            errorCode: 'DOCUMENT_NOT_FOUND',
+            mac: '02:42:AC:19:01:01',
+            error: 'No encontrado en SERVIRED',
+          };
+        }
+        return {
+          ok: true,
+          company,
+          mac: '02:42:AC:19:02:02',
+          paper: { unitDetected: 'CAJA', quantityAssigned: 5 },
+        };
+      },
+    },
+  });
+  await r2.completionPromise;
+  assert.deepEqual(calls2, ['SERVIRED', 'MULTIRED']);
+  assert.match(replies2[0], /Empresa: MULTIRED/);
+  assert.equal(repo.getPapeleriaRequestById(r2.requestId).company, 'MULTIRED');
+  assert.equal(repo.getPapeleriaRequestById(r2.requestId).status, 'SUCCESS');
+
+  // Caso 3: DOCUMENT_NOT_FOUND en ambas -> reporta SERVIRED / MULTIRED
+  const calls3 = [];
+  const replies3 = [];
+  const r3 = await papeleriaService.handleIncoming({
+    messageId: 'PAP-DUAL-3',
+    phoneNumber: '573004444444',
+    rawMessage: 'asignar papeleria\n99999999',
+    sendReply: async (t) => replies3.push(t),
+    client: {
+      async assignPapeleria(company) {
+        calls3.push(company);
+        return { ok: false, errorCode: 'DOCUMENT_NOT_FOUND', error: 'No existe' };
+      },
+    },
+  });
+  await r3.completionPromise;
+  assert.deepEqual(calls3, ['SERVIRED', 'MULTIRED']);
+  assert.match(replies3[0], /no existe o no fue encontrado en SERVIRED ni en MULTIRED/i);
+
+  // Caso 4: NO_PAPER_AVAILABLE en SERVIRED -> NO intenta MULTIRED
+  const calls4 = [];
+  const r4 = await papeleriaService.handleIncoming({
+    messageId: 'PAP-DUAL-4',
+    phoneNumber: '573004444444',
+    rawMessage: 'asignar papeleria\n38668841',
+    client: {
+      async assignPapeleria(company) {
+        calls4.push(company);
+        return { ok: false, errorCode: 'NO_PAPER_AVAILABLE', error: 'Agotada' };
+      },
+    },
+  });
+  await r4.completionPromise;
+  assert.deepEqual(calls4, ['SERVIRED']);
 });

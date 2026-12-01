@@ -78,16 +78,22 @@ function buildSuccessReply(data) {
   return `El restablecimiento de contraseña del usuario con documento ${data.document} se realizó correctamente.`;
 }
 
-function buildFailureReply({ company, document, errorCode, error }) {
+function buildFailureReply({ company, document, errorCode, error, notFoundInBoth = false }) {
   const lines = ['❌ No fue posible restablecer la contraseña del usuario.', ''];
   if (company) lines.push(`Empresa: ${company}`);
   if (document) lines.push(`Documento: ${document}`);
   lines.push('');
   switch (errorCode) {
     case 'DOCUMENT_NOT_FOUND':
-      lines.push(
-        `Motivo: El documento ${document} no existe o no fue encontrado en la empresa ${company || ''}.`.trim()
-      );
+      if (notFoundInBoth) {
+        lines.push(
+          `Motivo: El documento ${document} no existe o no fue encontrado en SERVIRED ni en MULTIRED.`
+        );
+      } else {
+        lines.push(
+          `Motivo: El documento ${document} no existe o no fue encontrado en la empresa ${company || ''}.`.trim()
+        );
+      }
       break;
     case 'LOGIN_FAILED':
     case 'SESSION_EXPIRED':
@@ -243,51 +249,82 @@ async function handleIncoming(ctx) {
     };
   }
 
-  const company = companyRes.company;
+  const companies =
+    Array.isArray(companyRes.companies) && companyRes.companies.length > 0
+      ? companyRes.companies
+      : [companyRes.company];
+  const initialCompany = companies[0];
+  const companyDisplay = companies.join(' / ');
 
   // 5) Registrar solicitud PENDING
   const requestId = repo.createPasswordResetRequest({
     message_id: messageId,
     phone_number: phoneNumber,
     contact_label: companyRes.matchedLabel,
-    company,
+    company: initialCompany,
     document: parsed.document,
     status: STATUS.PENDING,
     raw_message: rawMessage,
   });
   logger.info('Solicitud de restablecimiento registrada', {
     requestId,
-    company,
+    company: companyDisplay,
     document: parsed.document,
     source: companyRes.source,
+    dualCompany: companies.length > 1,
   });
 
-  // 6) Ejecutar serializado dentro del mutex de la empresa
-  const mutex = getCompanyMutex(company);
-  const completionPromise = mutex.runExclusive(async () => {
+  // 6) Ejecutar secuencialmente por empresa (SERVIRED -> fallback MULTIRED solo si DOCUMENT_NOT_FOUND)
+  const completionPromise = (async () => {
     repo.updatePasswordResetRequest(requestId, {
       status: STATUS.PROCESSING,
       started_at: new Date().toISOString(),
     });
 
-    let result;
-    try {
-      result = await client.resetPassword(company, {
-        document: parsed.document,
-        requestId,
-        messageId,
+    let result = null;
+    let activeCompany = initialCompany;
+    const attemptedCompanies = [];
+
+    for (let i = 0; i < companies.length; i += 1) {
+      const targetCompany = companies[i];
+      if (i > 0) {
+        logger.info('Usuario no encontrado en empresa anterior; intentando siguiente empresa', {
+          requestId,
+          previousCompany: companies[i - 1],
+          nextCompany: targetCompany,
+          document: parsed.document,
+        });
+        repo.updatePasswordResetRequest(requestId, { company: targetCompany });
+      }
+
+      activeCompany = targetCompany;
+      attemptedCompanies.push(targetCompany);
+
+      const mutex = getCompanyMutex(targetCompany);
+      result = await mutex.runExclusive(async () => {
+        try {
+          return await client.resetPassword(targetCompany, {
+            document: parsed.document,
+            requestId,
+            messageId,
+          });
+        } catch (err) {
+          return {
+            ok: false,
+            errorCode: 'UNEXPECTED',
+            error: err.message,
+          };
+        }
       });
-    } catch (err) {
-      result = {
-        ok: false,
-        errorCode: 'UNEXPECTED',
-        error: err.message,
-      };
+
+      if (result && result.ok) break;
+      if (!result || result.errorCode !== 'DOCUMENT_NOT_FOUND') break;
     }
 
     const completedAt = new Date().toISOString();
     if (result && result.ok) {
       repo.updatePasswordResetRequest(requestId, {
+        company: activeCompany,
         status: STATUS.SUCCESS,
         worker_mac: result.mac || null,
         confirmation_message: result.confirmationMessage || null,
@@ -297,13 +334,13 @@ async function handleIncoming(ctx) {
       });
       logger.info('Restablecimiento completado', {
         requestId,
-        company,
+        company: activeCompany,
         document: parsed.document,
         mac: result.mac || null,
       });
 
       const okText = buildSuccessReply({
-        company,
+        company: activeCompany,
         document: parsed.document,
       });
       try {
@@ -314,12 +351,22 @@ async function handleIncoming(ctx) {
           error: notifyErr.message,
         });
       }
-      return { ok: true, requestId, result };
+      return { ok: true, requestId, company: activeCompany, result };
     }
 
     const errorCode = (result && result.errorCode) || 'UNEXPECTED';
     const errorMessage = (result && result.error) || 'Error inesperado.';
+    const notFoundInBoth =
+      errorCode === 'DOCUMENT_NOT_FOUND' && attemptedCompanies.length > 1;
+    const storedCompany = notFoundInBoth
+      ? attemptedCompanies.join('/')
+      : activeCompany;
+    const displayFailCompany = notFoundInBoth
+      ? attemptedCompanies.join(' / ')
+      : activeCompany;
+
     repo.updatePasswordResetRequest(requestId, {
+      company: storedCompany,
       status: STATUS.FAILED,
       worker_mac: (result && result.mac) || null,
       completed_at: completedAt,
@@ -328,17 +375,18 @@ async function handleIncoming(ctx) {
     });
     logger.warn('Restablecimiento fallido', {
       requestId,
-      company,
+      company: storedCompany,
       document: parsed.document,
       errorCode,
       error: errorMessage,
     });
 
     const failText = buildFailureReply({
-      company,
+      company: displayFailCompany,
       document: parsed.document,
       errorCode,
       error: errorMessage,
+      notFoundInBoth,
     });
     try {
       await sendReply(failText);
@@ -349,13 +397,21 @@ async function handleIncoming(ctx) {
       });
     }
     return { ok: false, requestId, errorCode, errorMessage };
+  })();
+
+  completionPromise.catch((err) => {
+    logger.error('Error no capturado en ejecución de restablecimiento', {
+      requestId,
+      error: err.message,
+    });
   });
 
   return {
     type: 'queued',
-    text: buildProcessingReply(company, parsed.document),
+    text: buildProcessingReply(companyDisplay, parsed.document),
     requestId,
-    company,
+    company: initialCompany,
+    companies,
     completionPromise,
   };
 }

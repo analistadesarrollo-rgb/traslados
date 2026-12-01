@@ -76,26 +76,50 @@ function parsePapeleriaCommand(raw) {
 }
 
 /**
- * Busca menciones claras de SERVIRED o MULTIRED dentro de un texto/etiqueta.
+ * Busca menciones claras de SERVIRED y/o MULTIRED dentro de un texto/etiqueta.
+ * Si menciona ambas (ej. "Monitoreo - SERVIRED - MULTIRED"), retorna orden
+ * prioritario ['SERVIRED', 'MULTIRED'] con dualCompany: true.
+ *
  * @param {string} text
- * @returns {{company:string|null, ambiguous:boolean}}
+ * @returns {{company:string|null, companies:string[], dualCompany:boolean, ambiguous:boolean}}
  */
 function detectCompanyInText(text) {
   const norm = stripAccents(text).toUpperCase();
-  if (!norm) return { company: null, ambiguous: false };
+  if (!norm) {
+    return { company: null, companies: [], dualCompany: false, ambiguous: false };
+  }
   const hasServired = /\bSERVIRED\b/.test(norm);
   const hasMultired = /\bMULTIRED\b/.test(norm);
 
   if (hasServired && hasMultired) {
-    return { company: null, ambiguous: true };
+    return {
+      company: 'SERVIRED',
+      companies: ['SERVIRED', 'MULTIRED'],
+      dualCompany: true,
+      ambiguous: false,
+    };
   }
-  if (hasServired) return { company: 'SERVIRED', ambiguous: false };
-  if (hasMultired) return { company: 'MULTIRED', ambiguous: false };
-  return { company: null, ambiguous: false };
+  if (hasServired) {
+    return {
+      company: 'SERVIRED',
+      companies: ['SERVIRED'],
+      dualCompany: false,
+      ambiguous: false,
+    };
+  }
+  if (hasMultired) {
+    return {
+      company: 'MULTIRED',
+      companies: ['MULTIRED'],
+      dualCompany: false,
+      ambiguous: false,
+    };
+  }
+  return { company: null, companies: [], dualCompany: false, ambiguous: false };
 }
 
 /**
- * Resuelve la empresa del solicitante buscando primero en la etiqueta de
+ * Resuelve la(s) empresa(s) del solicitante buscando primero en la etiqueta de
  * `allowed_numbers` y luego en los campos del contacto de WhatsApp.
  *
  * @param {object} info
@@ -103,7 +127,7 @@ function detectCompanyInText(text) {
  * @param {string|null} [info.contactName]
  * @param {string|null} [info.shortName]
  * @param {string|null} [info.pushName]
- * @returns {{ok:boolean, company?:string, source?:string, matchedLabel?:string, reason?:'ambiguous'|'not_found', label?:string}}
+ * @returns {{ok:boolean, company?:string, companies?:string[], dualCompany?:boolean, source?:string, matchedLabel?:string, reason?:'not_found', label?:string}}
  */
 function resolveCompany(info = {}) {
   const sources = [
@@ -120,13 +144,12 @@ function resolveCompany(info = {}) {
     const text = String(raw || '').trim();
     if (!text) continue;
     const detected = detectCompanyInText(text);
-    if (detected.ambiguous) {
-      return { ok: false, reason: 'ambiguous', label: text };
-    }
-    if (detected.company) {
+    if (detected.companies.length > 0) {
       return {
         ok: true,
         company: detected.company,
+        companies: detected.companies,
+        dualCompany: detected.dualCompany,
         source,
         matchedLabel: text,
       };

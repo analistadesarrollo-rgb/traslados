@@ -69,12 +69,14 @@ test('resolveCompany prioriza allowed_numbers.label y hace fallback al contacto 
   assert.equal(rPush.source, 'whatsapp_pushname');
 });
 
-test('resolveCompany detecta etiquetas ambiguas o sin empresa', () => {
-  const rAmb = resolveCompany({
-    allowedLabel: 'Usuario SERVIRED / MULTIRED',
+test('resolveCompany soporta etiqueta dual SERVIRED - MULTIRED y rechaza sin empresa', () => {
+  const rDual = resolveCompany({
+    allowedLabel: 'Monitoreo - SERVIRED - MULTIRED',
   });
-  assert.equal(rAmb.ok, false);
-  assert.equal(rAmb.reason, 'ambiguous');
+  assert.equal(rDual.ok, true);
+  assert.equal(rDual.company, 'SERVIRED');
+  assert.deepEqual(rDual.companies, ['SERVIRED', 'MULTIRED']);
+  assert.equal(rDual.dualCompany, true);
 
   const rNone = resolveCompany({
     allowedLabel: 'Juan Pérez',

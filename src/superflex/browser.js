@@ -13,6 +13,7 @@ const logger = require('../logger').child('superflex.browser');
 
 let browser = null;
 let sharedPage = null;
+let securityPage = null;
 
 function resolveChromePath() {
   if (config.automation.chromePath && fs.existsSync(config.automation.chromePath)) {
@@ -77,6 +78,7 @@ async function getBrowser() {
     logger.warn('Navegador SuperFlex desconectado');
     browser = null;
     sharedPage = null;
+    securityPage = null;
   });
 
   return browser;
@@ -91,13 +93,29 @@ async function getPage() {
     return sharedPage;
   }
   const pages = await b.pages();
-  sharedPage = pages.length > 0 ? pages[0] : await b.newPage();
+  const reusable = pages.find((p) => p !== securityPage);
+  sharedPage = reusable || (await b.newPage());
   sharedPage.setDefaultTimeout(config.superflex.worker.timeoutMs || 30000);
   return sharedPage;
 }
 
+/**
+ * Obtiene o reutiliza una pestaña dedicada al módulo de seguridad de SuperFlex,
+ * independiente de `sharedPage` para no interferir con asignación de papelería.
+ */
+async function getSecurityPage() {
+  const b = await getBrowser();
+  if (securityPage && !securityPage.isClosed()) {
+    return securityPage;
+  }
+  securityPage = await b.newPage();
+  securityPage.setDefaultTimeout(config.superflex.worker.timeoutMs || 30000);
+  return securityPage;
+}
+
 async function closeBrowser() {
   sharedPage = null;
+  securityPage = null;
   if (browser && browser.isConnected()) {
     await browser.close();
   }
@@ -145,6 +163,7 @@ async function settle(page, timeoutMs = 8000) {
 module.exports = {
   getBrowser,
   getPage,
+  getSecurityPage,
   closeBrowser,
   isLaunched,
   captureEvidence,

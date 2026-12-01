@@ -228,6 +228,41 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 5,
+    name: 'create password_reset_requests',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS password_reset_requests (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          message_id TEXT NOT NULL,
+          phone_number TEXT NOT NULL,
+          contact_label TEXT,
+          company TEXT,
+          document TEXT,
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          worker_mac TEXT,
+          confirmation_message TEXT,
+          started_at TEXT,
+          completed_at TEXT,
+          error_code TEXT,
+          error_message TEXT,
+          raw_message TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_password_reset_message_id
+          ON password_reset_requests (message_id);
+        CREATE INDEX IF NOT EXISTS idx_password_reset_company
+          ON password_reset_requests (company);
+        CREATE INDEX IF NOT EXISTS idx_password_reset_status
+          ON password_reset_requests (status);
+        CREATE INDEX IF NOT EXISTS idx_password_reset_document
+          ON password_reset_requests (document);
+      `);
+    },
+  },
 ];
 
 /**

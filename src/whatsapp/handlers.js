@@ -3,6 +3,8 @@
 const transferService = require('../services/transferService');
 const papeleriaValidation = require('../services/papeleriaValidation');
 const papeleriaService = require('../services/papeleriaService');
+const passwordResetValidation = require('../services/passwordResetValidation');
+const passwordResetService = require('../services/passwordResetService');
 const logger = require('../logger').child('whatsapp.handler');
 
 /**
@@ -122,6 +124,38 @@ async function handleIncomingMessage(msg, waClient, state) {
       });
     } catch (err) {
       logger.error('No se pudo enviar la respuesta inmediata de papelería', {
+        messageId,
+        error: err.message,
+      });
+    }
+    return;
+  }
+
+  // Ruta: restablecimiento automático de contraseñas en SuperFlex Security
+  if (passwordResetValidation.isPasswordResetCommand(msg.body)) {
+    const contactInfo = {
+      contactName: contact ? contact.name || '' : '',
+      shortName: contact ? contact.shortName || '' : '',
+      pushName: contact ? contact.pushname || contact.pushName || '' : '',
+    };
+    const resetResult = await passwordResetService.handleIncoming({
+      messageId,
+      phoneNumber,
+      chatId,
+      rawMessage: msg.body,
+      contactInfo,
+      sendReply: async (replyText) => {
+        await waClient.sendMessage(chatId, replyText);
+      },
+    });
+    try {
+      await waClient.sendMessage(chatId, resetResult.text);
+      logger.info('Respuesta inmediata de restablecimiento enviada', {
+        messageId,
+        type: resetResult.type,
+      });
+    } catch (err) {
+      logger.error('No se pudo enviar la respuesta inmediata de restablecimiento', {
         messageId,
         error: err.message,
       });

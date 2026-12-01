@@ -9,6 +9,7 @@ const trayClient = require('./trayClient');
 const session = require('./session');
 const browser = require('./browser');
 const { executeAssignment } = require('./assignment');
+const { executePasswordReset } = require('./passwordReset');
 
 /**
  * Servidor HTTP interno del contenedor SuperFlex (un proceso por empresa:
@@ -18,6 +19,7 @@ const { executeAssignment } = require('./assignment');
  *   - GET  /health
  *   - GET  /mac
  *   - POST /assign
+ *   - POST /reset-password
  */
 
 function safeEqual(a, b) {
@@ -38,6 +40,7 @@ function createWorkerApp(opts = {}) {
       : config.superflex.internalToken;
   const tray = opts.trayClient || trayClient;
   const executor = opts.executor || executeAssignment;
+  const passwordResetExecutor = opts.passwordResetExecutor || executePasswordReset;
   const sess = opts.session || session;
   const mutex = new Mutex();
 
@@ -97,6 +100,40 @@ function createWorkerApp(opts = {}) {
       return res.json(result);
     } catch (err) {
       logger.error('Error ejecutando /assign en worker SuperFlex', {
+        company,
+        requestId,
+        error: err.message,
+      });
+      return res.status(500).json({
+        ok: false,
+        company,
+        errorCode: 'UNEXPECTED',
+        error: err.message,
+      });
+    }
+  });
+
+  app.post('/reset-password', requireInternalToken, async (req, res) => {
+    const body = req.body || {};
+    const document = String(body.document || '').trim();
+    const requestId = body.requestId || null;
+
+    if (!/^\d{6,12}$/.test(document)) {
+      return res.status(400).json({
+        ok: false,
+        company,
+        errorCode: 'INVALID_DOCUMENT',
+        error: 'Documento inválido.',
+      });
+    }
+
+    try {
+      const result = await mutex.runExclusive(() =>
+        passwordResetExecutor({ document, requestId })
+      );
+      return res.json(result);
+    } catch (err) {
+      logger.error('Error ejecutando /reset-password en worker SuperFlex', {
         company,
         requestId,
         error: err.message,

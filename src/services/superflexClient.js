@@ -68,6 +68,51 @@ async function assignPapeleria(company, { document, requestId = null, messageId 
 }
 
 /**
+ * Solicita al contenedor de la empresa correspondiente ejecutar un
+ * restablecimiento de contraseña en SuperFlex Security.
+ */
+async function resetPassword(company, { document, requestId = null, messageId = null }) {
+  const baseUrl = getWorkerUrl(company);
+  if (!baseUrl) {
+    return {
+      ok: false,
+      errorCode: 'COMPANY_NOT_CONFIGURED',
+      error: `No hay URL configurada para la empresa ${company}.`,
+    };
+  }
+
+  try {
+    const res = await fetch(`${baseUrl}/reset-password`, {
+      method: 'POST',
+      headers: buildHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ document, requestId, messageId }),
+      signal: AbortSignal.timeout(config.superflex.requestTimeoutMs),
+    });
+
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data !== 'object') {
+      return {
+        ok: false,
+        errorCode: 'SUPERFLEX_UNREACHABLE',
+        error: `Respuesta inválida del entorno ${company} (HTTP ${res.status}).`,
+      };
+    }
+    return data;
+  } catch (err) {
+    logger.error('Error comunicando restablecimiento con entorno SuperFlex', {
+      company,
+      requestId,
+      error: err.message,
+    });
+    return {
+      ok: false,
+      errorCode: 'SUPERFLEX_UNREACHABLE',
+      error: `No fue posible comunicarse con el entorno de ${company}: ${err.message}`,
+    };
+  }
+}
+
+/**
  * Consulta en vivo la dirección MAC real (leída desde superflex-tray-icon.jar)
  * y el estado de sesión del contenedor de una empresa.
  */
@@ -147,6 +192,7 @@ async function getAllCompaniesStatus() {
 module.exports = {
   getWorkerUrl,
   assignPapeleria,
+  resetPassword,
   getCompanyMacStatus,
   getAllCompaniesStatus,
 };

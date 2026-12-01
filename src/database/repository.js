@@ -958,6 +958,136 @@ function countPapeleriaRequests(opts = {}) {
   return row ? row.c : 0;
 }
 
+// ---------------------------------------------------------------------
+// PASSWORD RESET REQUESTS (SuperFlex Security)
+// ---------------------------------------------------------------------
+
+function createPasswordResetRequest(req) {
+  const db = getDb();
+  const res = db
+    .prepare(
+      `INSERT INTO password_reset_requests
+         (message_id, phone_number, contact_label, company, document,
+          status, worker_mac, confirmation_message,
+          error_code, error_message, raw_message, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      req.message_id,
+      req.phone_number,
+      req.contact_label || null,
+      req.company || null,
+      req.document || null,
+      req.status || 'PENDING',
+      req.worker_mac || null,
+      req.confirmation_message || null,
+      req.error_code || null,
+      req.error_message || null,
+      req.raw_message || null,
+      nowLocal()
+    );
+  return res.lastInsertRowid;
+}
+
+function findPasswordResetRequestByMessageId(messageId) {
+  const db = getDb();
+  return (
+    db
+      .prepare('SELECT * FROM password_reset_requests WHERE message_id = ?')
+      .get(messageId) || null
+  );
+}
+
+function getPasswordResetRequestById(id) {
+  const db = getDb();
+  return (
+    db.prepare('SELECT * FROM password_reset_requests WHERE id = ?').get(id) || null
+  );
+}
+
+function updatePasswordResetRequest(id, fields) {
+  const db = getDb();
+  const allowed = [
+    'contact_label',
+    'company',
+    'document',
+    'status',
+    'worker_mac',
+    'confirmation_message',
+    'started_at',
+    'completed_at',
+    'error_code',
+    'error_message',
+  ];
+  const sets = [];
+  const params = [];
+  for (const key of allowed) {
+    if (key in fields) {
+      sets.push(`${key} = ?`);
+      params.push(fields[key]);
+    }
+  }
+  if (sets.length === 0) return false;
+  sets.push('updated_at = ?');
+  params.push(nowLocal());
+  params.push(id);
+  const res = db
+    .prepare(`UPDATE password_reset_requests SET ${sets.join(', ')} WHERE id = ?`)
+    .run(...params);
+  return res.changes > 0;
+}
+
+function listPasswordResetRequests(opts = {}) {
+  const db = getDb();
+  const { limit = 100, offset = 0, company, status, document } = opts;
+  const where = [];
+  const params = [];
+  if (company) {
+    where.push('company = ?');
+    params.push(company);
+  }
+  if (status) {
+    where.push('status = ?');
+    params.push(status);
+  }
+  if (document) {
+    where.push('document = ?');
+    params.push(document);
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  params.push(limit, offset);
+  return db
+    .prepare(
+      `SELECT * FROM password_reset_requests ${whereSql}
+        ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`
+    )
+    .all(...params);
+}
+
+function countPasswordResetRequests(opts = {}) {
+  const db = getDb();
+  const { company, status, document } = opts;
+  const where = [];
+  const params = [];
+  if (company) {
+    where.push('company = ?');
+    params.push(company);
+  }
+  if (status) {
+    where.push('status = ?');
+    params.push(status);
+  }
+  if (document) {
+    where.push('document = ?');
+    params.push(document);
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const row = db
+    .prepare(`SELECT COUNT(*) AS c FROM password_reset_requests ${whereSql}`)
+    .get(...params);
+  return row ? row.c : 0;
+}
+
 module.exports = {
   // transfer_requests
   createTransferRequest,
@@ -1011,4 +1141,11 @@ module.exports = {
   updatePapeleriaRequest,
   listPapeleriaRequests,
   countPapeleriaRequests,
+  // password_reset_requests
+  createPasswordResetRequest,
+  findPasswordResetRequestByMessageId,
+  getPasswordResetRequestById,
+  updatePasswordResetRequest,
+  listPasswordResetRequests,
+  countPasswordResetRequests,
 };

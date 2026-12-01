@@ -95,6 +95,9 @@ const config = {
     url:
       process.env.SUPERFLEX_URL ||
       'https://prod-superflex-admin.codesa.com.co/sf-admin-web-home/login',
+    securityUrl:
+      process.env.SUPERFLEX_SECURITY_URL ||
+      'https://prod-superflex-security.codesa.com.co/sf-admin-web-security/login',
     requestTimeoutMs: intEnv('SUPERFLEX_REQUEST_TIMEOUT_MS', 180000),
     internalToken:
       process.env.SUPERFLEX_INTERNAL_TOKEN || process.env.ADMIN_PASSWORD || '',

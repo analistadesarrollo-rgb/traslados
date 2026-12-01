@@ -456,7 +456,7 @@ async function waitForSpinnerGone(page, timeoutMs = 8000) {
       () => {
         const spinners = Array.from(
           document.querySelectorAll(
-            '.p-progress-spinner, p-progressspinner, .p-blockui, .ngx-spinner-overlay, .loading-overlay'
+            '.p-progress-spinner, .p-progress-spinner-svg, p-progressspinner, .p-blockui, .ngx-spinner-overlay, .loading-overlay, .spinner-border'
           )
         );
         return !spinners.some((el) => {
@@ -1162,34 +1162,135 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
 
     await dismissToasts(page);
     const beforeAdded = await countAddedRows(page);
-    const addClicked = await clickByTextOrSelectors(
-      page,
-      selectors.FORM.addButtonSelectors,
-      selectors.FORM.addButtonText
-    );
-    if (!addClicked) {
-      throw new errors.SuperFlexAddFailedError('No se encontró el botón Adicionar.');
-    }
+    let addApiError = null;
+    const onAddResponse = async (res) => {
+      try {
+        const u = res.url();
+        if (!u.includes('/mt-api/')) return;
+        const req = typeof res.request === 'function' ? res.request() : null;
+        if (req && typeof req.method === 'function' && req.method() === 'GET') return;
+        if (res.status() >= 400 && !addApiError) {
+          const data = await res.json().catch(() => null);
+          const msg =
+            (data && (data.mensaje || data.message || data.error)) || `HTTP ${res.status()}`;
+          addApiError = String(msg).trim();
+        }
+      } catch {
+        // ignorar errores leyendo respuesta de Adicionar
+      }
+    };
 
-    await page
-      .waitForFunction(
-        (prev) => {
-          const rows = Array.from(document.querySelectorAll('table tbody tr')).filter((tr) => {
-            const t = (tr.innerText || '').trim().toLowerCase();
-            return t && !t.includes('no hay registros') && !t.includes('no se han encontrado');
-          });
-          return rows.length > prev;
-        },
-        { timeout: 5000 },
-        beforeAdded
-      )
-      .catch(() => {});
-    await brw.waitMs(500);
+    if (typeof page.on === 'function') {
+      page.on('response', onAddResponse);
+    }
+    try {
+      const addClicked = await clickByTextOrSelectors(
+        page,
+        selectors.FORM.addButtonSelectors,
+        selectors.FORM.addButtonText
+      );
+      if (!addClicked) {
+        throw new errors.SuperFlexAddFailedError('No se encontró el botón Adicionar.');
+      }
+
+      await page
+        .waitForFunction(
+          (prev, addedSels, emptyIndicators, errSels) => {
+            const normalize = (v) =>
+              String(v || '')
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .toLowerCase();
+
+            const isVisible = (el) => {
+              const r = el.getBoundingClientRect();
+              const st = window.getComputedStyle(el);
+              return (
+                r.width > 0 &&
+                r.height > 0 &&
+                st.display !== 'none' &&
+                st.visibility !== 'hidden'
+              );
+            };
+
+            const isRealRow = (tr) => {
+              const txt = normalize(tr.innerText);
+              if (!txt) return false;
+              if ((emptyIndicators || []).some((ind) => txt.includes(normalize(ind)))) {
+                return false;
+              }
+              return tr.querySelectorAll('td').length > 0;
+            };
+
+            let assignedCount = 0;
+            for (const sel of addedSels || []) {
+              const rows = Array.from(document.querySelectorAll(sel)).filter(isRealRow);
+              if (rows.length > 0) {
+                assignedCount = rows.length;
+                break;
+              }
+            }
+            if (assignedCount === 0) {
+              const tables = Array.from(document.querySelectorAll('table')).filter((tbl) => {
+                const r = tbl.getBoundingClientRect();
+                return r.width > 0 && r.height > 0;
+              });
+              for (const tbl of tables) {
+                const headersText = Array.from(tbl.querySelectorAll('thead th, tr th'))
+                  .map((th) => normalize(th.innerText))
+                  .join(' | ');
+                if (
+                  headersText.includes('tipo') &&
+                  headersText.includes('unidad') &&
+                  headersText.includes('cantidad') &&
+                  !headersText.includes('fecha de ingreso')
+                ) {
+                  assignedCount = Array.from(tbl.querySelectorAll('tbody tr')).filter(
+                    isRealRow
+                  ).length;
+                  break;
+                }
+              }
+            }
+            if (assignedCount > prev) return true;
+
+            for (const sel of errSels || []) {
+              const found = Array.from(document.querySelectorAll(sel)).some(
+                (el) =>
+                  isVisible(el) &&
+                  (el.innerText || '').trim().length > 0 &&
+                  !el.closest(
+                    '.p-toast-message-info, .p-toast-message-success, .p-message-info, .p-message-success'
+                  )
+              );
+              if (found) return true;
+            }
+            return false;
+          },
+          { timeout: 15000 },
+          beforeAdded,
+          selectors.FORM.addedRowsSelectors,
+          selectors.MESSAGES.emptyTableIndicators,
+          selectors.LOGIN.errorIndicator
+        )
+        .catch(() => {});
+      await waitForSpinnerGone(page, 10000);
+      await brw.waitMs(400);
+    } finally {
+      if (typeof page.off === 'function') {
+        page.off('response', onAddResponse);
+      }
+    }
 
     const afterAdded = await countAddedRows(page);
     const addMsgs = await readPageMessages(page);
     if (addMsgs.alerts.length > 0 && afterAdded <= beforeAdded) {
       throw new errors.SuperFlexAddFailedError(addMsgs.alerts.join(' | '));
+    }
+    if (addApiError && afterAdded <= beforeAdded) {
+      throw new errors.SuperFlexAddFailedError(addApiError);
     }
     if (afterAdded <= beforeAdded && afterAdded === 0) {
       throw new errors.SuperFlexAddFailedError(
@@ -1201,7 +1302,7 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
       page,
       selectors.FORM.saveButtonText,
       selectors.FORM.saveButtonSelectors,
-      5000
+      8000
     );
     if (!saveReady) {
       throw new errors.SuperFlexSaveFailedError(

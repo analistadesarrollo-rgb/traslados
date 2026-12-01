@@ -8,8 +8,8 @@ services:
     env_file:
       - .env
     volumes:
-      - ./data:/app/data
-      - ./logs:/app/logs
+      - ${TRANSFER_BOT_DATA_DIR:-./data}:/app/data
+      - ${TRANSFER_BOT_LOGS_DIR:-./logs}:/app/logs
     environment:
       - TZ=America/Bogota
       - SUPERFLEX_SERVIRED_URL=http://superflex-servired:3001
@@ -27,9 +27,9 @@ services:
     env_file:
       - .env
     volumes:
-      - ./data/superflex-servired:/app/data/superflex-session
-      - ./logs:/app/logs
-      - ./screenshots:/app/screenshots
+      - ${TRANSFER_BOT_DATA_DIR:-./data}/superflex-servired:/app/data/superflex-session
+      - ${TRANSFER_BOT_LOGS_DIR:-./logs}:/app/logs
+      - ${TRANSFER_BOT_SCREENSHOTS_DIR:-./screenshots}:/app/screenshots
     environment:
       - TZ=America/Bogota
       - SUPERFLEX_COMPANY=SERVIRED
@@ -50,9 +50,9 @@ services:
     env_file:
       - .env
     volumes:
-      - ./data/superflex-multired:/app/data/superflex-session
-      - ./logs:/app/logs
-      - ./screenshots:/app/screenshots
+      - ${TRANSFER_BOT_DATA_DIR:-./data}/superflex-multired:/app/data/superflex-session
+      - ${TRANSFER_BOT_LOGS_DIR:-./logs}:/app/logs
+      - ${TRANSFER_BOT_SCREENSHOTS_DIR:-./screenshots}:/app/screenshots
     environment:
       - TZ=America/Bogota
       - SUPERFLEX_COMPANY=MULTIRED

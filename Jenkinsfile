@@ -1,9 +1,16 @@
 pipeline {
     agent any
 
+    options {
+        disableConcurrentBuilds()
+    }
+
     environment {
         APP_NAME = 'transfer-bot'
         DOCKER_NETWORK = 'red-gane-int'
+        TRANSFER_BOT_DATA_DIR = '/srv/transfer-bot/data'
+        TRANSFER_BOT_LOGS_DIR = '/srv/transfer-bot/logs'
+        TRANSFER_BOT_SCREENSHOTS_DIR = '/srv/transfer-bot/screenshots'
     }
 
     stages {
@@ -23,7 +30,7 @@ pipeline {
 
         stage('Build & Start') {
             steps {
-                sh 'docker compose up -d --build'
+                sh 'mkdir -p "$TRANSFER_BOT_DATA_DIR" "$TRANSFER_BOT_DATA_DIR/superflex-servired" "$TRANSFER_BOT_DATA_DIR/superflex-multired" "$TRANSFER_BOT_LOGS_DIR" "$TRANSFER_BOT_SCREENSHOTS_DIR" && docker compose up -d --build'
             }
         }
 

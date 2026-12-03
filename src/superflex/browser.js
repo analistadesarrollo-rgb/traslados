@@ -64,11 +64,15 @@ async function getBrowser() {
     headless: config.superflex.worker.headless,
     executablePath,
     userDataDir: profileDir,
+    protocolTimeout: 60000,
     args: [
       '--no-sandbox',
       '--disable-setuid-sandbox',
       '--disable-dev-shm-usage',
       '--disable-gpu',
+      '--disable-background-timer-throttling',
+      '--disable-backgrounding-occluded-windows',
+      '--disable-renderer-backgrounding',
       '--window-size=1366,900',
     ],
     defaultViewport: { width: 1366, height: 900 },
@@ -89,13 +93,15 @@ async function getBrowser() {
  */
 async function getPage() {
   const b = await getBrowser();
-  if (sharedPage && !sharedPage.isClosed()) {
-    return sharedPage;
+  if (!sharedPage || sharedPage.isClosed()) {
+    const pages = await b.pages();
+    const reusable = pages.find((p) => p !== securityPage);
+    sharedPage = reusable || (await b.newPage());
+    sharedPage.setDefaultTimeout(config.superflex.worker.timeoutMs || 30000);
   }
-  const pages = await b.pages();
-  const reusable = pages.find((p) => p !== securityPage);
-  sharedPage = reusable || (await b.newPage());
-  sharedPage.setDefaultTimeout(config.superflex.worker.timeoutMs || 30000);
+  if (typeof sharedPage.bringToFront === 'function') {
+    await sharedPage.bringToFront();
+  }
   return sharedPage;
 }
 
@@ -105,11 +111,13 @@ async function getPage() {
  */
 async function getSecurityPage() {
   const b = await getBrowser();
-  if (securityPage && !securityPage.isClosed()) {
-    return securityPage;
+  if (!securityPage || securityPage.isClosed()) {
+    securityPage = await b.newPage();
+    securityPage.setDefaultTimeout(config.superflex.worker.timeoutMs || 30000);
   }
-  securityPage = await b.newPage();
-  securityPage.setDefaultTimeout(config.superflex.worker.timeoutMs || 30000);
+  if (typeof securityPage.bringToFront === 'function') {
+    await securityPage.bringToFront();
+  }
   return securityPage;
 }
 
@@ -127,6 +135,7 @@ function isLaunched() {
 }
 
 async function captureEvidence(page, label) {
+  let timer = null;
   try {
     fs.mkdirSync(path.resolve(config.root, 'screenshots'), { recursive: true });
     const company = (config.superflex.worker.company || 'sf').toLowerCase();
@@ -137,12 +146,19 @@ async function captureEvidence(page, label) {
       'screenshots',
       `superflex-${company}-${safeLabel}-${stamp}.png`
     );
-    await page.screenshot({ path: file, fullPage: true });
+    await Promise.race([
+      page.screenshot({ path: file, fullPage: true }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Timeout capturando evidencia')), 10000);
+      }),
+    ]);
     logger.info('Evidencia SuperFlex guardada', { file, label });
     return file;
   } catch (err) {
     logger.warn('No se pudo guardar evidencia SuperFlex', { error: err.message });
     return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -154,6 +170,7 @@ async function settle(page, timeoutMs = 8000) {
   try {
     await page.waitForFunction(() => document.readyState === 'complete', {
       timeout: timeoutMs,
+      polling: 200,
     });
   } catch (_) {
     /* ignore */

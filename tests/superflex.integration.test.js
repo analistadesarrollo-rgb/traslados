@@ -105,3 +105,15 @@ test('e2e SuperFlex mock: cantidad menor a 5 reporta NO_PAPER_AVAILABLE', async 
   assert.equal(res.ok, false);
   assert.equal(res.errorCode, 'NO_PAPER_AVAILABLE');
 });
+
+test('e2e SuperFlex mock: asignación completa aunque otra pestaña (securityPage) haya quedado en primer plano', async () => {
+  const secPage = await browser.getSecurityPage();
+  await secPage.setContent('<html><body><h1>Security tab</h1></body></html>');
+  const res = await executeAssignment({
+    document: '38668841',
+    requestId: 7,
+    deps: { url: mockUrl, workerCfg, trayClient: fakeTray },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.paper.quantityAssigned, 5);
+});

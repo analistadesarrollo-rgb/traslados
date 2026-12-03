@@ -124,7 +124,7 @@ async function waitForSubmitEnabled(page, timeoutMs = 5000) {
         }
         return false;
       },
-      { timeout: timeoutMs },
+      { timeout: timeoutMs, polling: 200 },
       selectors.LOGIN.submitButton,
       selectors.LOGIN.submitButtonTexts
     )
@@ -137,7 +137,7 @@ async function performLogin(page, { user, password, timeoutMs }) {
     await page
       .waitForFunction(
         () => document.body && document.body.innerText.includes('Version Instalada:'),
-        { timeout: 8000 }
+        { timeout: 8000, polling: 200 }
       )
       .catch(() => {});
     await waitMs(800);
@@ -155,7 +155,7 @@ async function performLogin(page, { user, password, timeoutMs }) {
           );
         return hasVis(userSels) && hasVis(passSels);
       },
-      { timeout: waitTimeout },
+      { timeout: waitTimeout, polling: 200 },
       selectors.LOGIN.usernameInput,
       selectors.LOGIN.passwordInput
     )
@@ -216,7 +216,7 @@ async function performLogin(page, { user, password, timeoutMs }) {
             return el && el.innerText && el.innerText.trim().length > 0;
           });
         },
-        { timeout: 15000 },
+        { timeout: 15000, polling: 200 },
         selectors.LOGIN.sessionActiveIndicator,
         selectors.LOGIN.errorIndicator
       )

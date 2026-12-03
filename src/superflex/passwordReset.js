@@ -1100,6 +1100,20 @@ async function executePasswordReset({ document, requestId = null, deps = {} }) {
       };
     }
     const msg = String((err && err.message) || err);
+    if (
+      /protocolTimeout|Runtime\.callFunctionOn|timed out|Target closed|Session closed|Execution context|detached/i.test(
+        msg
+      )
+    ) {
+      logger.warn('Reiniciando navegador SuperFlex tras error de protocolo/timeout', {
+        requestId,
+        company,
+        document,
+        error: msg,
+      });
+      await brw.closeBrowser().catch(() => {});
+      resetSecuritySessionState();
+    }
     if (/net::ERR|ECONNREFUSED|ENOTFOUND|ETIMEDOUT|navigation/i.test(msg)) {
       return {
         ok: false,

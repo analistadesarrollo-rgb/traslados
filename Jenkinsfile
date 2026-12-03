@@ -7,6 +7,7 @@ pipeline {
 
     environment {
         APP_NAME = 'transfer-bot'
+        COMPOSE_PROJECT_NAME = 'botoperativo'
         DOCKER_NETWORK = 'red-gane-int'
         TRANSFER_BOT_DATA_DIR = '/srv/transfer-bot/data'
         TRANSFER_BOT_LOGS_DIR = '/srv/transfer-bot/logs'
@@ -24,7 +25,11 @@ pipeline {
 
         stage('Docker Compose Down') {
             steps {
-                sh 'docker compose down --remove-orphans || true'
+                sh '''
+                    docker compose down --remove-orphans || true
+                    docker stop -t 15 transfer-bot transfer-bot-nginx superflex-servired superflex-multired 2>/dev/null || true
+                    docker rm -f transfer-bot transfer-bot-nginx superflex-servired superflex-multired 2>/dev/null || true
+                '''
             }
         }
 

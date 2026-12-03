@@ -65,8 +65,24 @@ test('mensaje con formato incorrecto se registra como FAILED sin encolar', async
     rawMessage: 'TRASLADO abc xyz',
   });
   assert.equal(r.type, 'format-error');
+  assert.match(r.text, /Formato incorrecto para traslado/);
+  assert.match(r.text, /Documento inválido/);
   const req = repo.findTransferRequestByMessageId('BAD1');
   assert.ok(req);
   assert.equal(req.status, 'FAILED');
   assert.equal(req.error_message, 'Documento inválido');
+});
+
+test('comando desconocido responde con todas las operaciones de Bot Operativo', async () => {
+  const r = await transferService.handleMessage({
+    messageId: 'UNKNOWN1',
+    phoneNumber: '549133333',
+    rawMessage: 'Hola',
+  });
+  assert.equal(r.type, 'format-error');
+  assert.match(r.text, /Operaciones disponibles en Bot Operativo/);
+  assert.match(r.text, /TRASLADO/);
+  assert.match(r.text, /ASIGNAR PAPELERIA/);
+  assert.match(r.text, /REINICIAR USUARIO/);
+  assert.match(r.text, /Comando desconocido/);
 });

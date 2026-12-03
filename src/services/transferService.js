@@ -152,8 +152,31 @@ function buildProcessingReply(document, branch) {
 }
 
 function buildFormatErrorReply(reason) {
+  if (reason === 'Comando desconocido') {
+    return [
+      '⚠️ Comando no reconocido.',
+      '',
+      'Operaciones disponibles en Bot Operativo:',
+      '',
+      '1️⃣ Traslado de colocador:',
+      'TRASLADO',
+      'DOCUMENTO',
+      'SUCURSAL',
+      '',
+      '2️⃣ Asignación de papelería (5 rollos):',
+      'ASIGNAR PAPELERIA',
+      'DOCUMENTO',
+      '',
+      '3️⃣ Reinicio de contraseña en SuperFlex:',
+      'REINICIAR USUARIO',
+      'DOCUMENTO',
+      '',
+      `(Detalle: ${reason})`,
+    ].join('\n');
+  }
+
   return [
-    '⚠️ Formato incorrecto.',
+    '⚠️ Formato incorrecto para traslado.',
     '',
     'Utilice:',
     'TRASLADO',

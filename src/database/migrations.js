@@ -305,10 +305,47 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 7,
+    name: 'add users.token_version and performance/integrity indexes',
+    up(db) {
+      const userCols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+      if (!userCols.includes('token_version')) {
+        db.exec('ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1;');
+      }
+
+      try {
+        db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_job_request_id ON job_queue (request_id);');
+      } catch (_) {
+        db.exec('CREATE INDEX IF NOT EXISTS idx_job_request_id ON job_queue (request_id);');
+      }
+
+      db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_job_status_lease
+          ON job_queue (status, lease_until);
+        CREATE INDEX IF NOT EXISTS idx_job_doc_status_id
+          ON job_queue (document, status, id);
+        CREATE INDEX IF NOT EXISTS idx_transfer_created_at
+          ON transfer_requests (created_at);
+        CREATE INDEX IF NOT EXISTS idx_transfer_schedule_id
+          ON transfer_requests (schedule_id);
+        CREATE INDEX IF NOT EXISTS idx_schedules_status_utc
+          ON schedules (status, scheduled_at_utc);
+        CREATE INDEX IF NOT EXISTS idx_schedules_status_req
+          ON schedules (status, request_id);
+        CREATE INDEX IF NOT EXISTS idx_papeleria_created_at
+          ON papeleria_requests (created_at);
+        CREATE INDEX IF NOT EXISTS idx_password_reset_created_at
+          ON password_reset_requests (created_at);
+        CREATE INDEX IF NOT EXISTS idx_activity_level_created
+          ON activity_logs (level, created_at);
+      `);
+    },
+  },
 ];
 
 /**
- * Aplica las migraciones pendientes. Es idempotente.
+ * Aplica las migraciones pendientes de forma atómica e idempotente.
  */
 function migrate() {
   const db = getDb();
@@ -320,15 +357,17 @@ function migrate() {
     );
   `);
 
-  const applied = new Set(
-    db.prepare('SELECT version FROM schema_migrations').all().map((r) => r.version)
-  );
-
   let count = 0;
   for (const m of MIGRATIONS) {
-    if (applied.has(m.version)) continue;
-    db.exec('BEGIN');
+    db.exec('BEGIN IMMEDIATE');
     try {
+      const already = db
+        .prepare('SELECT 1 FROM schema_migrations WHERE version = ?')
+        .get(m.version);
+      if (already) {
+        db.exec('COMMIT');
+        continue;
+      }
       m.up(db);
       db.prepare(
         'INSERT INTO schema_migrations (version, name) VALUES (?, ?)'
@@ -336,7 +375,11 @@ function migrate() {
       db.exec('COMMIT');
       count += 1;
     } catch (err) {
-      db.exec('ROLLBACK');
+      try {
+        db.exec('ROLLBACK');
+      } catch (_) {
+        /* ignore */
+      }
       throw err;
     }
   }

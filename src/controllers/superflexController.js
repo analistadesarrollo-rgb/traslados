@@ -23,10 +23,11 @@ function listHistory(req, res) {
     status: status ? String(status).trim().toUpperCase() : undefined,
     document: document ? String(document).trim() : undefined,
   };
+  const labelMap = repo.listAllowedNumbersMap();
   const items = repo
     .listPapeleriaRequests({ ...filters, limit: parsedLimit, offset })
     .map((item) => {
-      const label = repo.getNumberLabel(item.phone_number);
+      const label = labelMap.get(repo.normalizePhoneKey(item.phone_number)) || null;
       return {
         ...item,
         caller_label: label || item.contact_label || item.phone_number || '-',
@@ -47,10 +48,11 @@ function listPasswordResetHistory(req, res) {
     status: status ? String(status).trim().toUpperCase() : undefined,
     document: document ? String(document).trim() : undefined,
   };
+  const labelMap = repo.listAllowedNumbersMap();
   const items = repo
     .listPasswordResetRequests({ ...filters, limit: parsedLimit, offset })
     .map((item) => {
-      const label = repo.getNumberLabel(item.phone_number);
+      const label = labelMap.get(repo.normalizePhoneKey(item.phone_number)) || null;
       return {
         ...item,
         caller_label: label || item.contact_label || item.phone_number || '-',

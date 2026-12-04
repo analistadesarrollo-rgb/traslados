@@ -1,14 +1,19 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const config = require('./config');
 const logger = require('./logger');
 const { migrate } = require('./database/migrations');
+const { closeDb } = require('./database');
 const repo = require('./database/repository');
 const { startServer } = require('./app');
 const whatsapp = require('./whatsapp/client');
 const handlers = require('./whatsapp/handlers');
 const { startWorker } = require('./queue/worker');
 const scheduler = require('./scheduler');
+const superflexMutex = require('./services/superflexMutex');
+const automationBrowser = require('./automation/browser');
 
 logger.bindRepo(repo);
 
@@ -28,11 +33,63 @@ if (!modes.web && !modes.whatsapp && !modes.worker) {
 let sender = null;
 let waClient = null;
 
+function cleanupOldScreenshots(maxAgeDays = 30) {
+  try {
+    const dir = path.resolve(config.root, 'screenshots');
+    if (!fs.existsSync(dir)) return 0;
+    const cutoffMs = Date.now() - maxAgeDays * 86400 * 1000;
+    let deleted = 0;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const full = path.join(dir, entry.name);
+      try {
+        const st = fs.statSync(full);
+        if (st.mtimeMs < cutoffMs) {
+          fs.unlinkSync(full);
+          deleted += 1;
+        }
+      } catch (_) {
+        /* ignore */
+      }
+    }
+    return deleted;
+  } catch (_) {
+    return 0;
+  }
+}
+
+process.on('unhandledRejection', (reason) => {
+  logger.error('Promise rejection no controlada', {
+    error: reason instanceof Error ? reason.message : String(reason),
+    stack: reason instanceof Error ? reason.stack : undefined,
+  });
+});
+
+process.on('uncaughtException', (err) => {
+  logger.fatal('Excepción no capturada en proceso principal', {
+    error: err.message,
+    stack: err.stack,
+  });
+  setTimeout(() => process.exit(1), 500).unref();
+});
+
 async function main() {
   logger.info('Iniciando Transfer Bot', { modes, env: config.env });
 
   const r = migrate();
   logger.info('Base de datos lista', { applied: r.applied });
+
+  if (modes.worker) {
+    const recovered = repo.recoverStaleSuperflexRequests();
+    if (recovered > 0) {
+      logger.warn('Solicitudes SuperFlex huérfanas recuperadas tras reinicio', { recovered });
+    }
+    const prunedLogs = repo.pruneOldActivityLogs(30);
+    const prunedShots = cleanupOldScreenshots(30);
+    if (prunedLogs > 0 || prunedShots > 0) {
+      logger.info('Mantenimiento inicial completado', { prunedLogs, prunedShots });
+    }
+  }
 
   let server = null;
   if (modes.web) {
@@ -70,17 +127,44 @@ async function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info('Deteniendo aplicación', { signal });
-    scheduler.stop();
-    if (worker) worker.stop();
-    if (server) await new Promise((r) => server.close(r));
-    if (waClient) {
-      try {
-        logger.info('Cerrando cliente de WhatsApp (sesión se guardará)');
-        await waClient.destroy();
-        logger.info('Cliente de WhatsApp cerrado correctamente');
-      } catch (err) {
-        logger.warn('Error al cerrar WhatsApp', { error: err.message });
+
+    const forceTimer = setTimeout(() => {
+      logger.warn('Tiempo de espera de cierre agotado, forzando salida');
+      process.exit(1);
+    }, 15000);
+    if (forceTimer.unref) forceTimer.unref();
+
+    try {
+      scheduler.stop();
+      if (worker) await worker.stop(10000);
+      await superflexMutex.waitForIdle(10000);
+
+      if (server) {
+        await new Promise((resolve) => {
+          server.close(() => resolve());
+          if (typeof server.closeIdleConnections === 'function') {
+            server.closeIdleConnections();
+          }
+        });
       }
+
+      if (modes.whatsapp) {
+        logger.info('Cerrando cliente de WhatsApp (sesión se guardará)');
+        await whatsapp.stopWhatsApp();
+        logger.info('Cliente de WhatsApp cerrado correctamente');
+      } else if (waClient && typeof waClient.destroy === 'function') {
+        await waClient.destroy().catch(() => {});
+      }
+
+      await automationBrowser.closeBrowser().catch(() => {});
+      closeDb();
+      if (typeof logger.flushAndClose === 'function') {
+        await logger.flushAndClose();
+      }
+    } catch (err) {
+      logger.error('Error durante apagado controlado', { error: err.message });
+    } finally {
+      clearTimeout(forceTimer);
     }
     process.exit(0);
   }

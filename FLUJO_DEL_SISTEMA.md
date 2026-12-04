@@ -1,8 +1,13 @@
-# Transfer Bot - Flujo Operativo y Componentes del Sistema
+# Bot Operativo - Flujo Operativo y Componentes del Sistema
 
 ## Resumen
 
-Bot de WhatsApp que automatiza los traslados de empleados (colocadores) entre sucursales en BusinessNET. Los mensajes llegan por WhatsApp, se parsean, se validan, y se ejecutan automáticamente via Puppeteer contra el sistema web real.
+Bot de WhatsApp que automatiza tres operaciones críticas mediante Puppeteer y una cola persistente en SQLite:
+1. **Traslados de colocadores** en BusinessNET (`TRASLADO`).
+2. **Asignación de papelería** en SuperFlex Admin (`Asignar papelería`), ejecutada en workers dedicados por empresa (`SERVIRED` / `MULTIRED`) con MAC fija.
+3. **Restablecimiento de contraseña** en SuperFlex Security (`Restablecer contraseña`).
+
+Además incluye un **Panel Web** protegido (HMAC-SHA256 con `token_version`, `scrypt`, defensa CSRF y rate limiting en `/login`), programaciones automáticas de traslados (`scheduler`), alertas de inventario y rotación de logs.
 
 ---
 
@@ -49,9 +54,8 @@ Bot de WhatsApp que automatiza los traslados de empleados (colocadores) entre su
 
 ### 1. Recepción del mensaje
 - **WhatsApp Client** (`whatsapp-web.js` + LocalAuth) recibe el mensaje
-- **Handler** (`handlers.js`) filtra: ignora mensajes propios, grupos, no-texto
-- Resuelve número real (maneja IDs `@lid` de multi-device)
-- Construye `message_id` único para idempotencia
+- **Handler** (`handlers.js`) filtra mensajes propios, `status@broadcast`, grupos (`@g.us`), `@broadcast`, `@newsletter` y adjuntos no textuales; resuelve teléfono/`@lid` con una sola consulta `getContact()` y descarta remitentes no autorizados antes de escribir en BD.
+- **Cliente WhatsApp** (`client.js`) usa respaldos asíncronos sin cachés, `execFileSync` sin interpolación de shell, `stopWhatsApp()` en apagado y recuperación con backoff sin `process.exit(1)`.
 
 ### 2. Parseo y validación
 - **Transfer Service** verifica idempotencia (mensaje ya procesado?)

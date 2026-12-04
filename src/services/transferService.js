@@ -59,6 +59,13 @@ async function handleMessage(ctx) {
         status: existing.status,
       };
     }
+    if (existing.status === STATUS.FAILED) {
+      return {
+        type: 'duplicate-failed',
+        text: 'Este mensaje ya fue procesado anteriormente con error.',
+        status: existing.status,
+      };
+    }
     return { type: 'duplicate', text: 'Este mensaje ya fue recibido y está siendo procesado.', status: existing.status };
   }
 
@@ -100,31 +107,31 @@ async function handleMessage(ctx) {
     return { type: 'unauthorized', text: 'No estás autorizado para realizar esta petición de traslado.' };
   }
 
-  // 4) Registrar solicitud PENDING
-  const requestId = repo.createTransferRequest({
-    message_id: messageId,
-    phone_number: phoneNumber,
-    document: parsed.document,
-    destination_branch: parsed.branch,
-    status: STATUS.PENDING,
-    raw_message: rawMessage,
-  });
-  logger.info('Solicitud registrada', { requestId, document: parsed.document, branch: parsed.branch });
-
-  // 5) Encolar el trabajo
-  const job = repo.enqueueJob({
-    request_id: requestId,
-    document: parsed.document,
-    payload: JSON.stringify({
+  // 4) Registrar solicitud PENDING y encolar de forma atómica
+  const { requestId, jobId } = repo.createTransferAndEnqueue(
+    {
+      message_id: messageId,
+      phone_number: phoneNumber,
+      document: parsed.document,
+      destination_branch: parsed.branch,
+      status: STATUS.PENDING,
+      raw_message: rawMessage,
+    },
+    {
       messageId,
       phoneNumber,
       chatId: chatId || phoneNumber,
       document: parsed.document,
       branch: parsed.branch,
-    }),
-    priority: 0,
+    },
+    0
+  );
+  logger.info('Solicitud registrada y trabajo encolado', {
+    requestId,
+    jobId,
+    document: parsed.document,
+    branch: parsed.branch,
   });
-  logger.info('Trabajo encolado', { requestId, jobId: job.id, duplicated: job.duplicated });
 
   return {
     type: 'processing',

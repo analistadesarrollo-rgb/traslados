@@ -28,8 +28,9 @@ function ensureSelectorsConfigured() {
     ['LOGIN_SELECTORS.passwordField', selectors.LOGIN_SELECTORS.passwordField],
     ['LOGIN_SELECTORS.submitButton', selectors.LOGIN_SELECTORS.submitButton],
     ['SEARCH_SELECTORS.documentInput', selectors.SEARCH_SELECTORS.documentInput],
-    ['SHIFT_SELECTORS.newShiftButton', selectors.SHIFT_SELECTORS.newShiftButton],
-    ['SHIFT_FORM_SELECTORS.branchField', selectors.SHIFT_FORM_SELECTORS.branchField],
+    ['SHIFT_SELECTORS.shiftsContainer', selectors.SHIFT_SELECTORS.shiftsContainer],
+    ['SHIFT_SELECTORS.editDialog', selectors.SHIFT_SELECTORS.editDialog],
+    ['SHIFT_SELECTORS.editSaveButton', selectors.SHIFT_SELECTORS.editSaveButton],
   ];
   const missing = critical.filter(([k, v]) => !v || String(v).includes('{{'));
   if (missing.length > 0) {
@@ -98,6 +99,10 @@ async function executeTransfer({ document, branch, requestId = null }) {
         logWarn('No se encontró horario activo');
         throw new errors.NoActiveShiftError(document);
       }
+      if (edited.error === 'multiple-active-shifts') {
+        logWarn('Múltiples horarios activos encontrados', { count: edited.rowCount });
+        throw new errors.MultipleActiveShiftsError(document, edited.rowCount || 2);
+      }
       logWarn('No se pudo editar el horario', { error: edited.error });
       throw new errors.CreateShiftError(`No se pudo editar el horario. Requiere revisión manual.`);
     }
@@ -108,7 +113,9 @@ async function executeTransfer({ document, branch, requestId = null }) {
     const verified = await shifts.verifyTransfer(page, document, branch);
     if (!verified.verified) {
       logWarn('Verificación fallida', { error: verified.error, actualBranch: verified.actualBranch });
-      throw new errors.CreateShiftError(`La verificación falló: ${verified.error}. Requiere revisión manual.`);
+      throw new errors.ConsistencyError(
+        `La verificación falló (${verified.error}): sucursal esperada ${branch}, encontrada ${verified.actualBranch || 'desconocida'}.`
+      );
     }
     log('Verificación exitosa', { actualBranch: verified.actualBranch });
 
@@ -116,7 +123,7 @@ async function executeTransfer({ document, branch, requestId = null }) {
     log('Traslado completado exitosamente');
     return {
       ok: true,
-      sourceBranch: verified.actualBranch,
+      sourceBranch: edited.originalBranch || null,
       destinationBranch: branch,
       at: new Date(),
     };
@@ -131,6 +138,10 @@ async function executeTransfer({ document, branch, requestId = null }) {
     if (err instanceof errors.TransferError) {
       logWarn('Error de transferencia', { code: err.code, message: err.message });
       return { ok: false, errorCode: err.code, error: err.message };
+    }
+    if (/Target closed|Session closed|Protocol error|Browser disconnected|Execution context was destroyed/i.test(String(err && err.message || ''))) {
+      logWarn('Reciclando navegador por error de protocolo/CDP', { error: err.message });
+      await browser.closeBrowser().catch(() => {});
     }
     const netErr = detectNetworkError(err);
     if (netErr) {
@@ -152,7 +163,7 @@ async function executeTransfer({ document, branch, requestId = null }) {
 
 function detectNetworkError(err) {
   const msg = String((err && err.message) || '');
-  if (/net::ERR|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|navigation|net::ERR_CONNECTION/i.test(msg)) {
+  if (/net::ERR|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|ERR_NAME_NOT_RESOLVED|navigation timeout|Navigating frame was detached|Target closed|Session closed|Protocol error/i.test(msg)) {
     return new errors.WebSystemUnreachableError(`El sistema web no está accesible: ${msg}`);
   }
   return null;

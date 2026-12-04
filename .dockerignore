@@ -2,6 +2,14 @@ node_modules/
 data/
 logs/
 screenshots/
-.env
+.wwebjs_cache/
+inspect/
+opencode.txt
+tests/
+*.md
+Jenkinsfile
+docker-compose*.yml
+.env*
 .git/
-#*.txt
+*.sqlite*
+*.bak

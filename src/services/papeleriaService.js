@@ -1,22 +1,22 @@
 'use strict';
 
-const { Mutex } = require('async-mutex');
 const repo = require('../database/repository');
 const logger = require('../logger').child('papeleriaService');
 const validation = require('./papeleriaValidation');
 const superflexClient = require('./superflexClient');
 const paperAlertService = require('./paperAlertService');
+const superflexMutex = require('./superflexMutex');
 
 /**
  * Servicio de orquestación para solicitudes de "asignar papeleria" desde WhatsApp.
  *
  * Responsabilidades:
  *  - Idempotencia por message_id (no procesa ni asigna dos veces el mismo mensaje).
- *  - Validación de autorización en `allowed_numbers`.
+ *  - Validación de autorización en `allowed_numbers` antes de operar.
  *  - Identificación de empresa (SERVIRED / MULTIRED) por etiqueta del panel o
  *    nombre del contacto en WhatsApp.
- *  - Serialización de solicitudes por empresa (mutex independiente para SERVIRED
- *    y MULTIRED, permitiendo ejecución paralela entre empresas sin mezclar sesiones).
+ *  - Serialización de solicitudes por empresa compartida con passwordResetService
+ *    (`superflexMutex`), permitiendo ejecución paralela entre empresas.
  *  - Trazabilidad completa en `papeleria_requests` y notificación por WhatsApp.
  */
 
@@ -27,17 +27,8 @@ const STATUS = {
   FAILED: 'FAILED',
 };
 
-const companyMutexes = {
-  SERVIRED: new Mutex(),
-  MULTIRED: new Mutex(),
-};
-
 function getCompanyMutex(company) {
-  const key = String(company || '').toUpperCase();
-  if (!companyMutexes[key]) {
-    companyMutexes[key] = new Mutex();
-  }
-  return companyMutexes[key];
+  return superflexMutex.getCompanyMutex(company);
 }
 
 function buildProcessingReply(company, document) {
@@ -62,14 +53,7 @@ function buildFormatErrorReply(reason) {
   ].join('\n');
 }
 
-function buildCompanyNotIdentifiedReply(reason) {
-  if (reason === 'ambiguous') {
-    return [
-      '❌ No fue posible determinar a qué empresa corresponde la solicitud (se detectaron referencias a SERVIRED y MULTIRED).',
-      '',
-      'Por favor verifica la etiqueta del contacto antes de reintentar.',
-    ].join('\n');
-  }
+function buildCompanyNotIdentifiedReply() {
   return [
     '❌ No fue posible determinar a qué empresa corresponde la solicitud (SERVIRED o MULTIRED).',
     '',
@@ -133,6 +117,11 @@ function buildFailureReply({ company, document, errorCode, error, notFoundInBoth
         'Motivo: El agente local (superflex-tray-icon / MAC) no está disponible para la empresa.'
       );
       break;
+    case 'SUPERFLEX_TIMEOUT':
+      lines.push(
+        `Motivo: ${error || 'Tiempo de espera agotado comunicándose con SuperFlex. Verifique en el portal antes de reintentar para evitar asignaciones duplicadas.'}`
+      );
+      break;
     default:
       lines.push(`Motivo: ${error || 'Error inesperado durante el procedimiento en SuperFlex.'}`);
       break;
@@ -182,6 +171,13 @@ async function handleIncoming(ctx) {
         requestId: existing.id,
       };
     }
+    if (existing.status === STATUS.FAILED) {
+      return {
+        type: 'duplicate-failed',
+        text: 'Este mensaje ya fue procesado anteriormente con error.',
+        requestId: existing.id,
+      };
+    }
     return {
       type: 'duplicate',
       text: 'Este mensaje ya fue recibido y está siendo procesado.',
@@ -189,7 +185,20 @@ async function handleIncoming(ctx) {
     };
   }
 
-  // 2) Parseo del documento
+  // 2) Verificar número autorizado antes de parsear o escribir en BD
+  if (!repo.isAllowedNumber(phoneNumber)) {
+    logger.warn('Número no autorizado para papelería', {
+      messageId,
+      phoneNumber,
+      normalizedPhone: repo.normalizePhoneKey(phoneNumber),
+    });
+    return {
+      type: 'unauthorized',
+      text: 'No estás autorizado para realizar esta petición de asignación de papelería.',
+    };
+  }
+
+  // 3) Parseo del documento
   const parsed = validation.parsePapeleriaCommand(rawMessage);
   if (!parsed.ok) {
     logger.warn('Formato inválido en solicitud de papelería', {
@@ -211,29 +220,6 @@ async function handleIncoming(ctx) {
     };
   }
 
-  // 3) Verificar número autorizado
-  if (!repo.isAllowedNumber(phoneNumber)) {
-    logger.warn('Número no autorizado para papelería', {
-      messageId,
-      phoneNumber,
-      normalizedPhone: repo.normalizePhoneKey(phoneNumber),
-    });
-    const requestId = repo.createPapeleriaRequest({
-      message_id: messageId,
-      phone_number: phoneNumber,
-      document: parsed.document,
-      status: STATUS.FAILED,
-      error_code: 'UNAUTHORIZED',
-      error_message: 'Número no autorizado',
-      raw_message: rawMessage,
-    });
-    return {
-      type: 'unauthorized',
-      text: 'No estás autorizado para realizar esta petición de asignación de papelería.',
-      requestId,
-    };
-  }
-
   // 4) Identificar empresa desde etiqueta del panel o nombre del contacto WhatsApp
   const allowedLabel = repo.getNumberLabel(phoneNumber);
   const companyRes = validation.resolveCompany({
@@ -250,10 +236,7 @@ async function handleIncoming(ctx) {
       reason: companyRes.reason,
       label: companyRes.label || null,
     });
-    const errorMsg =
-      companyRes.reason === 'ambiguous'
-        ? 'Etiqueta ambigua (contiene SERVIRED y MULTIRED)'
-        : 'No fue posible determinar si pertenece a SERVIRED o MULTIRED';
+    const errorMsg = 'No fue posible determinar si pertenece a SERVIRED o MULTIRED';
     const requestId = repo.createPapeleriaRequest({
       message_id: messageId,
       phone_number: phoneNumber,
@@ -297,88 +280,149 @@ async function handleIncoming(ctx) {
   });
 
   // 6) Ejecutar secuencialmente por empresa (SERVIRED -> fallback MULTIRED solo si DOCUMENT_NOT_FOUND)
-  const completionPromise = (async () => {
-    repo.updatePapeleriaRequest(requestId, {
-      status: STATUS.PROCESSING,
-      started_at: new Date().toISOString(),
-    });
-
-    let result = null;
+  const completionPromise = superflexMutex.track((async () => {
     let activeCompany = initialCompany;
-    const attemptedCompanies = [];
+    try {
+      let result = null;
+      const attemptedCompanies = [];
 
-    for (let i = 0; i < companies.length; i += 1) {
-      const targetCompany = companies[i];
-      if (i > 0) {
-        logger.info('Documento no encontrado en empresa anterior; intentando siguiente empresa', {
-          requestId,
-          previousCompany: companies[i - 1],
-          nextCompany: targetCompany,
-          document: parsed.document,
+      for (let i = 0; i < companies.length; i += 1) {
+        const targetCompany = companies[i];
+        if (i > 0) {
+          logger.info('Documento no encontrado en empresa anterior; intentando siguiente empresa', {
+            requestId,
+            previousCompany: companies[i - 1],
+            nextCompany: targetCompany,
+            document: parsed.document,
+          });
+          repo.updatePapeleriaRequest(requestId, { company: targetCompany });
+        }
+
+        activeCompany = targetCompany;
+        attemptedCompanies.push(targetCompany);
+
+        const mutex = getCompanyMutex(targetCompany);
+        result = await mutex.runExclusive(async () => {
+          repo.updatePapeleriaRequest(requestId, {
+            status: STATUS.PROCESSING,
+            started_at: new Date().toISOString(),
+          });
+          try {
+            return await client.assignPapeleria(targetCompany, {
+              document: parsed.document,
+              requestId,
+              messageId,
+            });
+          } catch (err) {
+            return {
+              ok: false,
+              errorCode: 'UNEXPECTED',
+              error: err.message || String(err),
+            };
+          }
         });
-        repo.updatePapeleriaRequest(requestId, { company: targetCompany });
+
+        if (result && result.ok) break;
+        if (!result || result.errorCode !== 'DOCUMENT_NOT_FOUND') break;
       }
 
-      activeCompany = targetCompany;
-      attemptedCompanies.push(targetCompany);
+      const completedAt = new Date().toISOString();
+      if (result && result.ok) {
+        const paper = result.paper || {};
+        repo.updatePapeleriaRequest(requestId, {
+          company: activeCompany,
+          status: STATUS.SUCCESS,
+          unit_detected: paper.unitDetected || null,
+          quantity_assigned: paper.quantityAssigned || 5,
+          serie_alf: paper.serieAlf || null,
+          numero_inicial: paper.numeroInicial || null,
+          numero_final: paper.numeroFinal || null,
+          worker_mac: result.mac || null,
+          completed_at: completedAt,
+          error_code: null,
+          error_message: null,
+        });
+        logger.info('Asignación de papelería completada', {
+          requestId,
+          company: activeCompany,
+          document: parsed.document,
+          mac: result.mac || null,
+          unitDetected: paper.unitDetected || null,
+        });
+        const reply = buildSuccessReply({
+          company: activeCompany,
+          document: parsed.document,
+          unitDetected: paper.unitDetected,
+          quantityAssigned: paper.quantityAssigned || 5,
+          serieAlf: paper.serieAlf,
+          numeroInicial: paper.numeroInicial,
+          numeroFinal: paper.numeroFinal,
+        });
+        await safeSendReply(sendReply, reply, requestId);
 
-      const mutex = getCompanyMutex(targetCompany);
-      result = await mutex.runExclusive(async () => {
-        try {
-          return await client.assignPapeleria(targetCompany, {
-            document: parsed.document,
-            requestId,
-            messageId,
-          });
-        } catch (err) {
-          return {
-            ok: false,
-            errorCode: 'UNEXPECTED',
-            error: err.message || String(err),
-          };
+        let alertResult = null;
+        if (result.inventory && result.inventory.confirmed) {
+          try {
+            alertResult = await alertService.evaluateAndNotify({
+              company: activeCompany,
+              availableRolls: result.inventory.availableRolls,
+              confirmed: true,
+              sendToPhone,
+            });
+          } catch (alertErr) {
+            logger.error('Error evaluando alerta de inventario tras asignación', {
+              requestId,
+              company: activeCompany,
+              error: alertErr.message,
+            });
+          }
         }
-      });
 
-      if (result && result.ok) break;
-      if (!result || result.errorCode !== 'DOCUMENT_NOT_FOUND') break;
-    }
+        return { ok: true, requestId, company: activeCompany, result, alertResult };
+      }
 
-    const completedAt = new Date().toISOString();
-    if (result && result.ok) {
-      const paper = result.paper || {};
+      const errorCode = (result && result.errorCode) || 'UNEXPECTED';
+      const errorMessage = (result && result.error) || 'Error desconocido';
+      const notFoundInBoth =
+        errorCode === 'DOCUMENT_NOT_FOUND' && attemptedCompanies.length > 1;
+      const storedCompany = notFoundInBoth
+        ? attemptedCompanies.join('/')
+        : activeCompany;
+      const displayFailCompany = notFoundInBoth
+        ? attemptedCompanies.join(' / ')
+        : activeCompany;
+
       repo.updatePapeleriaRequest(requestId, {
-        company: activeCompany,
-        status: STATUS.SUCCESS,
-        unit_detected: paper.unitDetected || null,
-        quantity_assigned: paper.quantityAssigned || 5,
-        serie_alf: paper.serieAlf || null,
-        numero_inicial: paper.numeroInicial || null,
-        numero_final: paper.numeroFinal || null,
-        worker_mac: result.mac || null,
+        company: storedCompany,
+        status: STATUS.FAILED,
+        worker_mac: (result && result.mac) || null,
         completed_at: completedAt,
-        error_code: null,
-        error_message: null,
+        error_code: errorCode,
+        error_message: errorMessage,
       });
-      logger.info('Asignación de papelería completada', {
+      logger.warn('Asignación de papelería fallida', {
         requestId,
-        company: activeCompany,
+        company: storedCompany,
         document: parsed.document,
-        mac: result.mac || null,
-        unitDetected: paper.unitDetected || null,
+        errorCode,
+        error: errorMessage,
       });
-      const reply = buildSuccessReply({
-        company: activeCompany,
+      const reply = buildFailureReply({
+        company: displayFailCompany,
         document: parsed.document,
-        unitDetected: paper.unitDetected,
-        quantityAssigned: paper.quantityAssigned || 5,
-        serieAlf: paper.serieAlf,
-        numeroInicial: paper.numeroInicial,
-        numeroFinal: paper.numeroFinal,
+        errorCode,
+        error: errorMessage,
+        notFoundInBoth,
       });
       await safeSendReply(sendReply, reply, requestId);
 
       let alertResult = null;
-      if (result.inventory && result.inventory.confirmed) {
+      if (
+        errorCode === 'NO_PAPER_AVAILABLE' &&
+        result &&
+        result.inventory &&
+        result.inventory.confirmed
+      ) {
         try {
           alertResult = await alertService.evaluateAndNotify({
             company: activeCompany,
@@ -387,7 +431,7 @@ async function handleIncoming(ctx) {
             sendToPhone,
           });
         } catch (alertErr) {
-          logger.error('Error evaluando alerta de inventario tras asignación', {
+          logger.error('Error evaluando alerta de agotamiento', {
             requestId,
             company: activeCompany,
             error: alertErr.message,
@@ -395,69 +439,37 @@ async function handleIncoming(ctx) {
         }
       }
 
-      return { ok: true, requestId, company: activeCompany, result, alertResult };
-    }
-
-    const errorCode = (result && result.errorCode) || 'UNEXPECTED';
-    const errorMessage = (result && result.error) || 'Error desconocido';
-    const notFoundInBoth =
-      errorCode === 'DOCUMENT_NOT_FOUND' && attemptedCompanies.length > 1;
-    const storedCompany = notFoundInBoth
-      ? attemptedCompanies.join('/')
-      : activeCompany;
-    const displayFailCompany = notFoundInBoth
-      ? attemptedCompanies.join(' / ')
-      : activeCompany;
-
-    repo.updatePapeleriaRequest(requestId, {
-      company: storedCompany,
-      status: STATUS.FAILED,
-      worker_mac: (result && result.mac) || null,
-      completed_at: completedAt,
-      error_code: errorCode,
-      error_message: errorMessage,
-    });
-    logger.warn('Asignación de papelería fallida', {
-      requestId,
-      company: storedCompany,
-      document: parsed.document,
-      errorCode,
-      error: errorMessage,
-    });
-    const reply = buildFailureReply({
-      company: displayFailCompany,
-      document: parsed.document,
-      errorCode,
-      error: errorMessage,
-      notFoundInBoth,
-    });
-    await safeSendReply(sendReply, reply, requestId);
-
-    let alertResult = null;
-    if (
-      errorCode === 'NO_PAPER_AVAILABLE' &&
-      result &&
-      result.inventory &&
-      result.inventory.confirmed
-    ) {
+      return { ok: false, requestId, errorCode, error: errorMessage, alertResult };
+    } catch (unhandledErr) {
+      const errMsg = (unhandledErr && unhandledErr.message) || String(unhandledErr);
+      logger.error('Error crítico procesando asignación de papelería', {
+        requestId,
+        company: activeCompany,
+        error: errMsg,
+      });
       try {
-        alertResult = await alertService.evaluateAndNotify({
-          company: activeCompany,
-          availableRolls: result.inventory.availableRolls,
-          confirmed: true,
-          sendToPhone,
+        repo.updatePapeleriaRequest(requestId, {
+          status: STATUS.FAILED,
+          completed_at: new Date().toISOString(),
+          error_code: 'UNEXPECTED',
+          error_message: errMsg,
         });
-      } catch (alertErr) {
-        logger.error('Error evaluando alerta de agotamiento', {
-          requestId,
-          company: activeCompany,
-          error: alertErr.message,
-        });
+      } catch (_) {
+        /* best-effort */
       }
+      await safeSendReply(
+        sendReply,
+        buildFailureReply({
+          company: activeCompany,
+          document: parsed.document,
+          errorCode: 'UNEXPECTED',
+          error: errMsg,
+        }),
+        requestId
+      );
+      return { ok: false, requestId, errorCode: 'UNEXPECTED', error: errMsg };
     }
-
-    return { ok: false, requestId, errorCode, error: errorMessage, alertResult };
-  })();
+  })());
 
   // Evitar UnhandledRejection si el caller no espera completionPromise
   completionPromise.catch((err) => {

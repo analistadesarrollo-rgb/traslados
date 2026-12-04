@@ -1,0 +1,17 @@
+node_modules/
+data/
+logs/
+screenshots/
+.wwebjs_cache/
+inspect/
+opencode.txt
+tests/
+*.md
+Jenkinsfile
+docker-compose*.yml
+.env*
+.git/
+*.sqlite*
+*.bak
+superflex-tray-icon.jar
+superflex/

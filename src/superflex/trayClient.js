@@ -28,7 +28,16 @@ function requestLocal(pathName, opts = {}) {
       },
       (res) => {
         const chunks = [];
-        res.on('data', (c) => chunks.push(c));
+        let totalBytes = 0;
+        const MAX_TRAY_BYTES = 256 * 1024;
+        res.on('data', (c) => {
+          totalBytes += c.length;
+          if (totalBytes > MAX_TRAY_BYTES) {
+            res.destroy(new Error(`Tray response exceeded ${MAX_TRAY_BYTES} bytes`));
+            return;
+          }
+          chunks.push(c);
+        });
         res.on('end', () => {
           const body = Buffer.concat(chunks).toString('utf8').trim();
           if (res.statusCode >= 400) {
@@ -53,7 +62,8 @@ function parseMacList(raw) {
     if (Array.isArray(parsed)) {
       list = parsed
         .map((m) => String(m || '').trim().toUpperCase())
-        .filter((m) => /^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(m));
+        .filter((m) => /^([0-9A-F]{2}[:-]){5}[0-9A-F]{2}$/.test(m))
+        .map((m) => m.replace(/-/g, ':'));
     }
   } catch (_) {
     /* ignore */
@@ -67,8 +77,12 @@ function parseMacList(raw) {
  */
 async function getMacInfo(opts = {}) {
   try {
+    let estadoError = null;
     const [estado, rawMacs] = await Promise.all([
-      requestLocal('/estado', opts).catch(() => null),
+      requestLocal('/estado', opts).catch((e) => {
+        estadoError = e && e.message ? e.message : 'estado unreachable';
+        return null;
+      }),
       requestLocal('/mac', opts),
     ]);
     const macs = parseMacList(rawMacs);
@@ -78,6 +92,7 @@ async function getMacInfo(opts = {}) {
       mac: primary,
       macs,
       estado,
+      ...(estadoError ? { estadoError } : {}),
     };
   } catch (err) {
     return {

@@ -234,3 +234,26 @@ test('workerServer falla cerrado (503) cuando internalToken está vacío', async
   });
   assert.equal(rAssign.status, 503);
 });
+
+test('mantenimiento de arranque: recoverStaleSuperflexRequests y pruneOldActivityLogs funcionan sin error', () => {
+  const { getDb } = require('../src/database');
+  const db = getDb();
+  db.prepare(
+    `INSERT INTO activity_logs (level, component, message, created_at) VALUES (?, ?, ?, ?)`
+  ).run('info', 'test', 'log viejo', '2020-01-01 00:00:00');
+  db.prepare(
+    `INSERT INTO activity_logs (level, component, message, created_at) VALUES (?, ?, ?, ?)`
+  ).run('info', 'test', 'log reciente', '2099-01-01 00:00:00');
+
+  const recovered = repo.recoverStaleSuperflexRequests();
+  assert.equal(typeof recovered.papeleriaRecovered, 'number');
+  assert.equal(typeof recovered.passwordResetRecovered, 'number');
+
+  const pruned = repo.pruneOldActivityLogs(30);
+  assert.ok(pruned >= 1);
+  const rem = db.prepare(`SELECT message FROM activity_logs WHERE component = 'test'`).all();
+  assert.deepEqual(
+    rem.map((r) => r.message),
+    ['log reciente']
+  );
+});

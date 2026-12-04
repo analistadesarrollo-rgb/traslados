@@ -1,6 +1,7 @@
 'use strict';
 
 const { getDb } = require('./index');
+const config = require('../config');
 
 /**
  * Capa de acceso a datos. Centraliza todas las consultas SQL.

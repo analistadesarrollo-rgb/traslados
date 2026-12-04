@@ -3,7 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const config = require('./config');
-const logger = require('./logger');
+const rootLogger = require('./logger');
+const logger = rootLogger.child('main');
 const { migrate } = require('./database/migrations');
 const { closeDb } = require('./database');
 const repo = require('./database/repository');
@@ -15,7 +16,7 @@ const scheduler = require('./scheduler');
 const superflexMutex = require('./services/superflexMutex');
 const automationBrowser = require('./automation/browser');
 
-logger.bindRepo(repo);
+rootLogger.bindRepo(repo);
 
 const args = process.argv.slice(2);
 const modes = {
@@ -81,8 +82,8 @@ async function main() {
 
   if (modes.worker) {
     const recovered = repo.recoverStaleSuperflexRequests();
-    if (recovered > 0) {
-      logger.warn('Solicitudes SuperFlex huérfanas recuperadas tras reinicio', { recovered });
+    if (recovered && (recovered.papeleriaRecovered > 0 || recovered.passwordResetRecovered > 0)) {
+      logger.warn('Solicitudes SuperFlex huérfanas recuperadas tras reinicio', recovered);
     }
     const prunedLogs = repo.pruneOldActivityLogs(30);
     const prunedShots = cleanupOldScreenshots(30);
@@ -158,8 +159,8 @@ async function main() {
 
       await automationBrowser.closeBrowser().catch(() => {});
       closeDb();
-      if (typeof logger.flushAndClose === 'function') {
-        await logger.flushAndClose();
+      if (typeof rootLogger.flushAndClose === 'function') {
+        await rootLogger.flushAndClose();
       }
     } catch (err) {
       logger.error('Error durante apagado controlado', { error: err.message });

@@ -10,22 +10,9 @@ const browser = require('../automation/browser');
  * Controlador del panel administrativo (dashboard + historial).
  */
 
-function getLocalDateStr(timeZone = config.timezone || 'America/Bogota') {
-  try {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date());
-  } catch (_) {
-    return new Date().toISOString().slice(0, 10);
-  }
-}
-
 function getStatusSnapshot() {
   const counts = repo.getStatusCounts();
-  const today = getLocalDateStr();
+  const today = new Date().toISOString().slice(0, 10);
 
   const waState = whatsapp.getState();
   const errors = repo.listRecentErrors(10);
@@ -77,18 +64,16 @@ function dashboard(req, res) {
  */
 function history(req, res) {
   const { page = 1, limit = 50, status, document } = req.query;
-  const parsedLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 50, 1), 200);
-  const parsedPage = Math.max(1, Number.parseInt(page, 10) || 1);
-  const offset = (parsedPage - 1) * parsedLimit;
+  const offset = (Math.max(1, Number(page) || 1) - 1) * Number(limit) || 0;
   const items = repo.listTransferRequests({
-    limit: parsedLimit,
+    limit: Number(limit) || 50,
     offset,
     status,
     document,
   });
-  const labelMap = repo.listAllowedNumbersMap();
+  // Enriquecer con etiqueta del número autorizado
   const itemsWithLabel = items.map((item) => {
-    const label = labelMap.get(repo.normalizePhoneKey(item.phone_number)) || null;
+    const label = repo.getNumberLabel(item.phone_number);
     return { ...item, caller_label: label || item.phone_number || '-' };
   });
   res.json({ items: itemsWithLabel, total: repo.countTransferRequests({ status, document }) });
@@ -98,16 +83,13 @@ function history(req, res) {
  * GET /api/history/:id -> detalle de una operación (incluye logs)
  */
 function historyDetail(req, res) {
-  const id = Number.parseInt(req.params.id, 10);
-  if (!Number.isFinite(id) || id <= 0) {
-    return res.status(400).json({ error: 'ID inválido' });
-  }
+  const id = Number(req.params.id);
   const transfer = repo.getTransferRequestById(id);
   if (!transfer) {
     return res.status(404).json({ error: 'No encontrado' });
   }
   const logs = repo.listActivityLogs({ requestId: id, limit: 200 });
-  return res.json({ transfer, logs });
+  res.json({ transfer, logs });
 }
 
 /**
@@ -134,8 +116,7 @@ function addAllowedNumber(req, res) {
     return res.status(400).json({ error: 'Número inválido' });
   }
   const normalizedKey = repo.normalizePhoneKey(digits);
-  const safeLabel = String(req.body.label || '').trim().slice(0, 120);
-  repo.addAllowedNumber(digits, safeLabel);
+  repo.addAllowedNumber(digits, req.body.label || '');
   res.status(201).json({ items: repo.listAllowedNumbers(), normalizedKey });
 }
 

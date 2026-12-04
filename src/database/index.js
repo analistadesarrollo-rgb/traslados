@@ -28,7 +28,6 @@ function getDb() {
     fs.mkdirSync(path.dirname(config.database.file), { recursive: true });
     db = new DatabaseSync(config.database.file);
     db.exec('PRAGMA journal_mode = WAL;');
-    db.exec('PRAGMA synchronous = NORMAL;');
   }
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA busy_timeout = 10000;');

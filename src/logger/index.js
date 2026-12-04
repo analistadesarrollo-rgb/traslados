@@ -7,109 +7,27 @@ const config = require('../config');
 let repo = null;
 
 /**
- * Logger estructurado (JSON). Escribe a consola y a un archivo con rotación
- * diaria real (en `config.timezone`), y persiste en `activity_logs` eventos
- * relevantes (`warn`/`error`/`fatal` o ligados a `requestId`).
+ * Logger estructurado (JSON). Escribe a consola y a un archivo de rotación
+ * por día, y opcionalmente persiste a la tabla activity_logs.
+ *
+ * No depende de librerías externas (pino no estaba disponible en el entorno
+ * de instalación offline), por lo que se implementa de forma ligera pero
+ * con el mismo contrato: level, componente, mensaje y metadatos.
  */
 
 const LEVELS = { trace: 10, debug: 20, info: 30, warn: 40, error: 50, fatal: 60 };
 const minLevel = LEVELS[config.logging.level] || LEVELS.info;
-const SENSITIVE_KEY_RE = /^(password|pass|token|secret|cookie|authorization|internalToken|sessionSecret|password_hash|password_salt)$/i;
 
+// registrar acceso (para que _bindRepo se pueda llamar desde index)
 let logFileStream = null;
-let currentLogDay = null;
-let lastPrunedDay = null;
-
-function localDayStr() {
-  try {
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: config.timezone || 'America/Bogota',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(new Date());
-  } catch (_) {
-    return new Date().toISOString().slice(0, 10);
-  }
-}
-
-function pruneOldLogFiles(days = 30) {
-  try {
-    const cutoff = Date.now() - Math.max(1, days) * 86400000;
-    const entries = fs.readdirSync(config.logging.dir, { withFileTypes: true });
-    for (const ent of entries) {
-      if (!ent.isFile() || !/^app-\d{4}-\d{2}-\d{2}\.log$/.test(ent.name)) continue;
-      const full = path.join(config.logging.dir, ent.name);
-      const st = fs.statSync(full);
-      if (st.mtimeMs < cutoff) {
-        fs.rmSync(full, { force: true });
-      }
-    }
-  } catch (_) {
-    /* ignore cleanup failure */
-  }
-}
 
 function fileStream() {
-  const day = localDayStr();
-  if (logFileStream && currentLogDay === day) return logFileStream;
-
-  if (logFileStream) {
-    try {
-      logFileStream.end();
-    } catch (_) {
-      /* ignore */
-    }
-    logFileStream = null;
-  }
-
+  if (logFileStream) return logFileStream;
   fs.mkdirSync(config.logging.dir, { recursive: true });
+  const day = new Date().toISOString().slice(0, 10);
   const file = path.join(config.logging.dir, `app-${day}.log`);
-  const stream = fs.createWriteStream(file, { flags: 'a' });
-  stream.on('error', (err) => {
-    try {
-      console.error('[logger] Error escribiendo archivo de log:', err.message);
-    } catch (_) {
-      /* ignore */
-    }
-    if (logFileStream === stream) {
-      logFileStream = null;
-      currentLogDay = null;
-    }
-  });
-  logFileStream = stream;
-  currentLogDay = day;
-
-  if (lastPrunedDay !== day) {
-    lastPrunedDay = day;
-    setImmediate(() => pruneOldLogFiles(30));
-  }
+  logFileStream = fs.createWriteStream(file, { flags: 'a' });
   return logFileStream;
-}
-
-function safeJsonStringify(obj) {
-  const seen = new WeakSet();
-  return JSON.stringify(obj, (key, val) => {
-    if (SENSITIVE_KEY_RE.test(key)) return '***REDACTED***';
-    if (typeof val === 'bigint') return val.toString();
-    if (val instanceof Error) {
-      return { name: val.name, message: val.message, stack: val.stack };
-    }
-    if (val && typeof val === 'object') {
-      if (seen.has(val)) return '[Circular]';
-      seen.add(val);
-    }
-    return val;
-  });
-}
-
-function redactMeta(meta) {
-  if (!meta || typeof meta !== 'object') return meta;
-  try {
-    return JSON.parse(safeJsonStringify(meta));
-  } catch (_) {
-    return { note: 'unserializable meta' };
-  }
 }
 
 function bindRepo(r) {
@@ -120,25 +38,14 @@ function emit(level, component, message, meta) {
   const numeric = LEVELS[level] !== undefined ? LEVELS[level] : LEVELS.info;
   if (numeric < minLevel) return;
 
-  let line;
-  try {
-    const entry = {
-      level,
-      component: component || 'app',
-      message: String(message || ''),
-      meta: meta || undefined,
-      timestamp: new Date().toISOString(),
-    };
-    line = safeJsonStringify(entry);
-  } catch (err) {
-    line = JSON.stringify({
-      level: 'error',
-      component: component || 'app',
-      message: String(message || ''),
-      timestamp: new Date().toISOString(),
-      stringifyError: err.message,
-    });
-  }
+  const entry = {
+    level,
+    component: component || 'app',
+    message,
+    meta: meta || undefined,
+    timestamp: new Date().toISOString(),
+  };
+  const line = JSON.stringify(entry);
 
   try {
     console[level === 'error' || level === 'fatal' ? 'error' : 'log'](line);
@@ -148,39 +55,24 @@ function emit(level, component, message, meta) {
     /* console/write errors should not crash */
   }
 
-  // Persistir a BD de forma diferida solo warn/error/fatal o logs trazados con requestId
-  const hasRequestId = Boolean(meta && meta.requestId);
-  if (repo && typeof repo.insertLog === 'function' && (numeric >= LEVELS.warn || hasRequestId)) {
-    const safeMeta = redactMeta(meta || {});
-    const reqId = meta && meta.requestId ? meta.requestId : null;
-    setImmediate(() => {
-      try {
-        repo.insertLog(level, component, message, safeMeta, reqId);
-      } catch (_) {
-        /* DB logging is best-effort */
-      }
-    });
-  }
-}
-
-function flushAndClose() {
-  return new Promise((resolve) => {
-    if (!logFileStream) return resolve();
-    const s = logFileStream;
-    logFileStream = null;
-    currentLogDay = null;
+  // Persistir a BD (solo si está disponible)
+  if (repo && typeof repo.insertLog === 'function') {
     try {
-      s.end(() => resolve());
-      setTimeout(resolve, 1000).unref?.();
+      repo.insertLog(
+        level,
+        component,
+        message,
+        meta || {},
+        meta && meta.requestId ? meta.requestId : null
+      );
     } catch (_) {
-      resolve();
+      /* DB logging is best-effort */
     }
-  });
+  }
 }
 
 const logger = {
   bindRepo,
-  flushAndClose,
   trace: (c, m, meta) => emit('trace', c, m, meta),
   debug: (c, m, meta) => emit('debug', c, m, meta),
   info: (c, m, meta) => emit('info', c, m, meta),

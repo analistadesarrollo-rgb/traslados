@@ -49,12 +49,12 @@ function parseCommand(raw) {
   }
 
   const upper = norm.toUpperCase();
-  if (!/^(?:TRASLADO)(?:\b|[\s:.,;-])/.test(upper)) {
+  if (!upper.includes(COMMAND_TRANSFER)) {
     return { ok: false, error: 'Comando desconocido' };
   }
 
   // Formato multi-línea con etiquetas
-  const docMatch = norm.match(/Documento:\s*(\d{6,12})(?!\d)/i);
+  const docMatch = norm.match(/Documento:\s*(\d{6,12})/i);
   const sucMatch = norm.match(/Sucursal:\s*(\d+)/i);
 
   if (docMatch && sucMatch) {

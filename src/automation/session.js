@@ -149,7 +149,7 @@ async function doLogin(page) {
 /** Pulsa el módulo APUESTAS en el home para entrar a la app de negocio. */
 async function enterModule(page) {
   const { moduleButton, moduleText } = selectors.MODULE_SELECTORS;
-  const isRealSystem = config.webSystem.url.includes('192.168') || config.webSystem.url.includes(':8090') || !config.webSystem.url.includes('web-system.html');
+  const isRealSystem = config.webSystem.url.includes('192.168') || config.webSystem.url.includes(':8090');
 
   if (await isHomePage(page)) {
     logger.info('Entrando al módulo APUESTAS');
@@ -203,7 +203,7 @@ async function enterModule(page) {
  */
 async function ensureLoggedIn(page) {
   const schedulesUrl = config.webSystem.url;
-  const isRealSystem = schedulesUrl.includes('192.168') || schedulesUrl.includes(':8090') || !schedulesUrl.includes('web-system.html');
+  const isRealSystem = schedulesUrl.includes('192.168') || schedulesUrl.includes(':8090');
 
   // 1) Navegar a la URL de negocio.
   await page.goto(schedulesUrl, { waitUntil: 'domcontentloaded', timeout: config.automation.timeoutMs });
@@ -240,7 +240,7 @@ async function ensureLoggedIn(page) {
     // 4) Navegar a horariopersonas con la sesión de negocio activa.
     //    En el sistema real, intentar hacer click en un enlace del menú
     //    en vez de page.goto, para preservar la sesión PrimeFaces/AJAX.
-    if (isRealSystem && process.env.AUTOMATION_DEBUG_SCREENSHOTS === 'true') {
+    if (isRealSystem) {
       await captureEvidence(page, 'inicio-debug');
       logger.info('Screenshot de inicio.xhtml capturado para debug');
 

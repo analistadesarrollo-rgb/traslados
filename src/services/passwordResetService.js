@@ -1,20 +1,20 @@
 'use strict';
 
+const { Mutex } = require('async-mutex');
 const repo = require('../database/repository');
 const logger = require('../logger').child('passwordResetService');
 const validation = require('./passwordResetValidation');
 const superflexClient = require('./superflexClient');
-const superflexMutex = require('./superflexMutex');
 
 /**
  * Servicio de orquestación para solicitudes de "Reiniciar usuario" desde WhatsApp.
  *
  * Responsabilidades:
  *  - Idempotencia por message_id (no procesa dos veces el mismo mensaje).
- *  - Validación de autorización en `allowed_numbers` antes de operar.
+ *  - Validación de autorización en `allowed_numbers`.
  *  - Identificación de empresa (SERVIRED / MULTIRED) por etiqueta del panel o
  *    nombre del contacto en WhatsApp.
- *  - Serialización por empresa compartida con papeleriaService (`superflexMutex`).
+ *  - Serialización por empresa (mutex independiente para SERVIRED y MULTIRED).
  *  - Trazabilidad en `password_reset_requests` y notificación por WhatsApp.
  */
 
@@ -25,8 +25,17 @@ const STATUS = {
   FAILED: 'FAILED',
 };
 
+const companyMutexes = {
+  SERVIRED: new Mutex(),
+  MULTIRED: new Mutex(),
+};
+
 function getCompanyMutex(company) {
-  return superflexMutex.getCompanyMutex(company);
+  const key = String(company || '').toUpperCase();
+  if (!companyMutexes[key]) {
+    companyMutexes[key] = new Mutex();
+  }
+  return companyMutexes[key];
 }
 
 function buildProcessingReply(company, document) {
@@ -50,7 +59,14 @@ function buildFormatErrorReply(reason) {
   ].join('\n');
 }
 
-function buildCompanyNotIdentifiedReply() {
+function buildCompanyNotIdentifiedReply(reason) {
+  if (reason === 'ambiguous') {
+    return [
+      '❌ No fue posible determinar a qué empresa corresponde la solicitud (se detectaron referencias a SERVIRED y MULTIRED).',
+      '',
+      'Por favor verifica la etiqueta del contacto antes de reintentar.',
+    ].join('\n');
+  }
   return [
     '❌ No fue posible determinar a qué empresa corresponde la solicitud (SERVIRED o MULTIRED).',
     '',
@@ -93,11 +109,6 @@ function buildFailureReply({ company, document, errorCode, error, notFoundInBoth
     case 'RESET_NOT_CONFIRMED':
       lines.push(
         `Motivo: ${error || 'No se recibió confirmación de SuperFlex al restablecer la contraseña.'}`
-      );
-      break;
-    case 'SUPERFLEX_TIMEOUT':
-      lines.push(
-        `Motivo: ${error || 'Tiempo de espera agotado comunicándose con SuperFlex Security.'}`
       );
       break;
     default:
@@ -149,13 +160,6 @@ async function handleIncoming(ctx) {
         requestId: existing.id,
       };
     }
-    if (existing.status === STATUS.FAILED) {
-      return {
-        type: 'duplicate-failed',
-        text: 'Este mensaje ya fue procesado anteriormente con error.',
-        requestId: existing.id,
-      };
-    }
     return {
       type: 'duplicate',
       text: 'Este mensaje ya fue recibido y está siendo procesado.',
@@ -163,20 +167,7 @@ async function handleIncoming(ctx) {
     };
   }
 
-  // 2) Verificar número autorizado antes de parsear o escribir en BD
-  if (!repo.isAllowedNumber(phoneNumber)) {
-    logger.warn('Número no autorizado para restablecimiento de contraseña', {
-      messageId,
-      phoneNumber,
-      normalizedPhone: repo.normalizePhoneKey(phoneNumber),
-    });
-    return {
-      type: 'unauthorized',
-      text: 'No estás autorizado para realizar esta petición de restablecimiento de contraseña.',
-    };
-  }
-
-  // 3) Parseo del documento
+  // 2) Parseo del documento
   const parsed = validation.parsePasswordResetCommand(rawMessage);
   if (!parsed.ok) {
     logger.warn('Formato inválido en solicitud de restablecimiento', {
@@ -198,6 +189,29 @@ async function handleIncoming(ctx) {
     };
   }
 
+  // 3) Verificar número autorizado (lectura sin modificar allowed_numbers)
+  if (!repo.isAllowedNumber(phoneNumber)) {
+    logger.warn('Número no autorizado para restablecimiento de contraseña', {
+      messageId,
+      phoneNumber,
+      normalizedPhone: repo.normalizePhoneKey(phoneNumber),
+    });
+    const requestId = repo.createPasswordResetRequest({
+      message_id: messageId,
+      phone_number: phoneNumber,
+      document: parsed.document,
+      status: STATUS.FAILED,
+      error_code: 'UNAUTHORIZED',
+      error_message: 'Número no autorizado',
+      raw_message: rawMessage,
+    });
+    return {
+      type: 'unauthorized',
+      text: 'No estás autorizado para realizar esta petición de restablecimiento de contraseña.',
+      requestId,
+    };
+  }
+
   // 4) Identificar empresa desde etiqueta del panel o nombre del contacto WhatsApp
   const allowedLabel = repo.getNumberLabel(phoneNumber);
   const companyRes = validation.resolveCompany({
@@ -214,7 +228,10 @@ async function handleIncoming(ctx) {
       reason: companyRes.reason,
       label: companyRes.label || null,
     });
-    const errorMsg = 'No fue posible determinar si pertenece a SERVIRED o MULTIRED';
+    const errorMsg =
+      companyRes.reason === 'ambiguous'
+        ? 'Etiqueta ambigua (contiene SERVIRED y MULTIRED)'
+        : 'No fue posible determinar si pertenece a SERVIRED o MULTIRED';
     const requestId = repo.createPasswordResetRequest({
       message_id: messageId,
       phone_number: phoneNumber,
@@ -258,160 +275,129 @@ async function handleIncoming(ctx) {
   });
 
   // 6) Ejecutar secuencialmente por empresa (SERVIRED -> fallback MULTIRED solo si DOCUMENT_NOT_FOUND)
-  const completionPromise = superflexMutex.track((async () => {
+  const completionPromise = (async () => {
+    repo.updatePasswordResetRequest(requestId, {
+      status: STATUS.PROCESSING,
+      started_at: new Date().toISOString(),
+    });
+
+    let result = null;
     let activeCompany = initialCompany;
-    try {
-      let result = null;
-      const attemptedCompanies = [];
+    const attemptedCompanies = [];
 
-      for (let i = 0; i < companies.length; i += 1) {
-        const targetCompany = companies[i];
-        if (i > 0) {
-          logger.info('Usuario no encontrado en empresa anterior; intentando siguiente empresa', {
-            requestId,
-            previousCompany: companies[i - 1],
-            nextCompany: targetCompany,
-            document: parsed.document,
-          });
-          repo.updatePasswordResetRequest(requestId, { company: targetCompany });
-        }
-
-        activeCompany = targetCompany;
-        attemptedCompanies.push(targetCompany);
-
-        const mutex = getCompanyMutex(targetCompany);
-        result = await mutex.runExclusive(async () => {
-          repo.updatePasswordResetRequest(requestId, {
-            status: STATUS.PROCESSING,
-            started_at: new Date().toISOString(),
-          });
-          try {
-            return await client.resetPassword(targetCompany, {
-              document: parsed.document,
-              requestId,
-              messageId,
-            });
-          } catch (err) {
-            return {
-              ok: false,
-              errorCode: 'UNEXPECTED',
-              error: err.message,
-            };
-          }
-        });
-
-        if (result && result.ok) break;
-        if (!result || result.errorCode !== 'DOCUMENT_NOT_FOUND') break;
-      }
-
-      const completedAt = new Date().toISOString();
-      if (result && result.ok) {
-        repo.updatePasswordResetRequest(requestId, {
-          company: activeCompany,
-          status: STATUS.SUCCESS,
-          worker_mac: result.mac || null,
-          confirmation_message: result.confirmationMessage || null,
-          completed_at: completedAt,
-          error_code: null,
-          error_message: null,
-        });
-        logger.info('Restablecimiento completado', {
+    for (let i = 0; i < companies.length; i += 1) {
+      const targetCompany = companies[i];
+      if (i > 0) {
+        logger.info('Usuario no encontrado en empresa anterior; intentando siguiente empresa', {
           requestId,
-          company: activeCompany,
-          document: parsed.document,
-          mac: result.mac || null,
-        });
-
-        const okText = buildSuccessReply({
-          company: activeCompany,
+          previousCompany: companies[i - 1],
+          nextCompany: targetCompany,
           document: parsed.document,
         });
-        try {
-          await sendReply(okText);
-        } catch (notifyErr) {
-          logger.error('Error enviando confirmación de restablecimiento', {
-            requestId,
-            error: notifyErr.message,
-          });
-        }
-        return { ok: true, requestId, company: activeCompany, result };
+        repo.updatePasswordResetRequest(requestId, { company: targetCompany });
       }
 
-      const errorCode = (result && result.errorCode) || 'UNEXPECTED';
-      const errorMessage = (result && result.error) || 'Error inesperado.';
-      const notFoundInBoth =
-        errorCode === 'DOCUMENT_NOT_FOUND' && attemptedCompanies.length > 1;
-      const storedCompany = notFoundInBoth
-        ? attemptedCompanies.join('/')
-        : activeCompany;
-      const displayFailCompany = notFoundInBoth
-        ? attemptedCompanies.join(' / ')
-        : activeCompany;
+      activeCompany = targetCompany;
+      attemptedCompanies.push(targetCompany);
 
+      const mutex = getCompanyMutex(targetCompany);
+      result = await mutex.runExclusive(async () => {
+        try {
+          return await client.resetPassword(targetCompany, {
+            document: parsed.document,
+            requestId,
+            messageId,
+          });
+        } catch (err) {
+          return {
+            ok: false,
+            errorCode: 'UNEXPECTED',
+            error: err.message,
+          };
+        }
+      });
+
+      if (result && result.ok) break;
+      if (!result || result.errorCode !== 'DOCUMENT_NOT_FOUND') break;
+    }
+
+    const completedAt = new Date().toISOString();
+    if (result && result.ok) {
       repo.updatePasswordResetRequest(requestId, {
-        company: storedCompany,
-        status: STATUS.FAILED,
-        worker_mac: (result && result.mac) || null,
+        company: activeCompany,
+        status: STATUS.SUCCESS,
+        worker_mac: result.mac || null,
+        confirmation_message: result.confirmationMessage || null,
         completed_at: completedAt,
-        error_code: errorCode,
-        error_message: errorMessage,
+        error_code: null,
+        error_message: null,
       });
-      logger.warn('Restablecimiento fallido', {
+      logger.info('Restablecimiento completado', {
         requestId,
-        company: storedCompany,
+        company: activeCompany,
         document: parsed.document,
-        errorCode,
-        error: errorMessage,
+        mac: result.mac || null,
       });
 
-      const failText = buildFailureReply({
-        company: displayFailCompany,
+      const okText = buildSuccessReply({
+        company: activeCompany,
         document: parsed.document,
-        errorCode,
-        error: errorMessage,
-        notFoundInBoth,
       });
       try {
-        await sendReply(failText);
+        await sendReply(okText);
       } catch (notifyErr) {
-        logger.error('Error enviando fallo de restablecimiento', {
+        logger.error('Error enviando confirmación de restablecimiento', {
           requestId,
           error: notifyErr.message,
         });
       }
-      return { ok: false, requestId, errorCode, errorMessage };
-    } catch (unhandledErr) {
-      const errMsg = (unhandledErr && unhandledErr.message) || String(unhandledErr);
-      logger.error('Error crítico procesando restablecimiento de contraseña', {
-        requestId,
-        company: activeCompany,
-        error: errMsg,
-      });
-      try {
-        repo.updatePasswordResetRequest(requestId, {
-          status: STATUS.FAILED,
-          completed_at: new Date().toISOString(),
-          error_code: 'UNEXPECTED',
-          error_message: errMsg,
-        });
-      } catch (_) {
-        /* best-effort */
-      }
-      try {
-        await sendReply(
-          buildFailureReply({
-            company: activeCompany,
-            document: parsed.document,
-            errorCode: 'UNEXPECTED',
-            error: errMsg,
-          })
-        );
-      } catch (_) {
-        /* ignore */
-      }
-      return { ok: false, requestId, errorCode: 'UNEXPECTED', errorMessage: errMsg };
+      return { ok: true, requestId, company: activeCompany, result };
     }
-  })());
+
+    const errorCode = (result && result.errorCode) || 'UNEXPECTED';
+    const errorMessage = (result && result.error) || 'Error inesperado.';
+    const notFoundInBoth =
+      errorCode === 'DOCUMENT_NOT_FOUND' && attemptedCompanies.length > 1;
+    const storedCompany = notFoundInBoth
+      ? attemptedCompanies.join('/')
+      : activeCompany;
+    const displayFailCompany = notFoundInBoth
+      ? attemptedCompanies.join(' / ')
+      : activeCompany;
+
+    repo.updatePasswordResetRequest(requestId, {
+      company: storedCompany,
+      status: STATUS.FAILED,
+      worker_mac: (result && result.mac) || null,
+      completed_at: completedAt,
+      error_code: errorCode,
+      error_message: errorMessage,
+    });
+    logger.warn('Restablecimiento fallido', {
+      requestId,
+      company: storedCompany,
+      document: parsed.document,
+      errorCode,
+      error: errorMessage,
+    });
+
+    const failText = buildFailureReply({
+      company: displayFailCompany,
+      document: parsed.document,
+      errorCode,
+      error: errorMessage,
+      notFoundInBoth,
+    });
+    try {
+      await sendReply(failText);
+    } catch (notifyErr) {
+      logger.error('Error enviando fallo de restablecimiento', {
+        requestId,
+        error: notifyErr.message,
+      });
+    }
+    return { ok: false, requestId, errorCode, errorMessage };
+  })();
 
   completionPromise.catch((err) => {
     logger.error('Error no capturado en ejecución de restablecimiento', {

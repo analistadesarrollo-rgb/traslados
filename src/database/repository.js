@@ -1,7 +1,6 @@
 'use strict';
 
 const { getDb } = require('./index');
-const config = require('../config');
 
 /**
  * Capa de acceso a datos. Centraliza todas las consultas SQL.
@@ -75,18 +74,23 @@ function updateTransferRequest(id, fields) {
     'started_at',
     'completed_at',
     'error_message',
+    'updated_at',
   ];
   const sets = [];
   const params = [];
   for (const key of allowed) {
     if (key in fields) {
-      sets.push(`${key} = ?`);
+      const col = key === 'updated_at' ? key : key;
+      sets.push(`${col} = ?`);
       params.push(fields[key]);
     }
   }
+  if (fields.status) {
+    // siempre actualizar updated_at cuando cambia el status
+    sets.push('updated_at = ?');
+    params.push(nowLocal());
+  }
   if (sets.length === 0) return false;
-  sets.push('updated_at = ?');
-  params.push(fields.updated_at !== undefined ? fields.updated_at : nowLocal());
   params.push(id);
   const res = db.prepare(`UPDATE transfer_requests SET ${sets.join(', ')} WHERE id = ?`).run(...params);
   return res.changes > 0;
@@ -155,70 +159,20 @@ function getStatusCounts() {
 // JOB QUEUE
 // ---------------------------------------------------------------------
 
-function runInImmediateTx(db, fn) {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const out = fn();
-    db.exec('COMMIT');
-    return out;
-  } catch (e) {
-    try {
-      db.exec('ROLLBACK');
-    } catch (_) {
-      /* ignore */
-    }
-    throw e;
-  }
-}
-
-function createTransferAndEnqueue(reqEntry, payloadObj, priority = 0) {
-  const db = getDb();
-  return runInImmediateTx(db, () => {
-    const reqRes = db
-      .prepare(
-        `INSERT INTO transfer_requests
-           (message_id, phone_number, document, destination_branch, status, raw_message, origin, created_by_username, schedule_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        reqEntry.message_id,
-        reqEntry.phone_number,
-        reqEntry.document,
-        reqEntry.destination_branch,
-        reqEntry.status || 'PENDING',
-        reqEntry.raw_message || null,
-        reqEntry.origin || 'whatsapp',
-        reqEntry.created_by_username || null,
-        reqEntry.schedule_id || null,
-        nowLocal()
-      );
-    const requestId = reqRes.lastInsertRowid;
-    const fullPayload = JSON.stringify({ ...(payloadObj || {}), requestId });
-    const jobRes = db
-      .prepare(
-        `INSERT INTO job_queue (request_id, document, payload, status, priority, created_at)
-         VALUES (?, ?, ?, 'PENDING', ?, ?)`
-      )
-      .run(requestId, reqEntry.document, fullPayload, priority, nowLocal());
-    return { requestId, jobId: jobRes.lastInsertRowid };
-  });
-}
-
 function enqueueJob(entry) {
   const db = getDb();
-  return runInImmediateTx(db, () => {
-    const existing = db
-      .prepare('SELECT id FROM job_queue WHERE request_id = ?')
-      .get(entry.request_id);
-    if (existing) return { id: existing.id, duplicated: true };
-    const res = db
-      .prepare(
-        `INSERT INTO job_queue (request_id, document, payload, status, priority, created_at)
-         VALUES (?, ?, ?, 'PENDING', ?, ?)`
-      )
-      .run(entry.request_id, entry.document, entry.payload, entry.priority || 0, nowLocal());
-    return { id: res.lastInsertRowid, duplicated: false };
-  });
+  // Idempotencia por (request_id): no encolar dos veces la misma solicitud.
+  const existing = db
+    .prepare('SELECT id FROM job_queue WHERE request_id = ?')
+    .get(entry.request_id);
+  if (existing) return { id: existing.id, duplicated: true };
+  const res = db
+    .prepare(
+      `INSERT INTO job_queue (request_id, document, payload, status, priority, created_at)
+       VALUES (?, ?, ?, 'PENDING', ?, ?)`
+    )
+    .run(entry.request_id, entry.document, entry.payload, entry.priority || 0, nowLocal());
+  return { id: res.lastInsertRowid, duplicated: false };
 }
 
 /**
@@ -226,47 +180,34 @@ function enqueueJob(entry) {
  * El lock de documento impide procesar dos trabajos del mismo documento
  * de forma simultánea. Devuelve null si no hay trabajo disponible.
  */
-function claimNextJob(owner, leaseMs, maxAttempts = 3) {
+function claimNextJob(owner, leaseMs) {
   const db = getDb();
   const nowIso = new Date().toISOString();
   const leaseUntil = new Date(Date.now() + leaseMs).toISOString();
 
-  return runInImmediateTx(db, () => {
-    // Marcar como FAILED definitivo los jobs expirados que ya superaron maxAttempts
-    const exhausted = db
-      .prepare(
-        `SELECT id, request_id FROM job_queue
-          WHERE status='PROCESSING' AND lease_until IS NOT NULL AND lease_until < ? AND attempts >= ?`
-      )
-      .all(nowIso, maxAttempts);
-    if (exhausted.length > 0) {
-      const doneAt = nowLocal();
-      const errMsg = 'El proceso superó el máximo de reintentos por caída o timeout del worker.';
-      const failJobStmt = db.prepare(
-        `UPDATE job_queue
-            SET status='FAILED', lock_owner=NULL, lease_until=NULL, completed_at=?, error=?
-          WHERE id=? AND status='PROCESSING'`
-      );
-      const failReqStmt = db.prepare(
-        `UPDATE transfer_requests
-            SET status='FAILED', error_message=?, completed_at=?, updated_at=?
-          WHERE id=? AND status IN ('PENDING','PROCESSING')`
-      );
-      for (const row of exhausted) {
-        failJobStmt.run(doneAt, errMsg, row.id);
-        failReqStmt.run(errMsg, new Date().toISOString(), doneAt, row.request_id);
-      }
+  const tx = (fn) => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const out = fn();
+      db.exec('COMMIT');
+      return out;
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
     }
+  };
 
-    // Reasignar jobs cuyo lease expiró y aún tienen intentos disponibles
+  return tx(() => {
+    // Reasignar jobs cuyo lease expiró (worker murió a mitad de proceso)
     db.prepare(
       `UPDATE job_queue
          SET status='PENDING', lock_owner=NULL, lease_until=NULL
-       WHERE status='PROCESSING' AND lease_until IS NOT NULL AND lease_until < ? AND attempts < ?`
-    ).run(nowIso, maxAttempts);
+       WHERE status='PROCESSING' AND lease_until IS NOT NULL AND lease_until < ?`
+    ).run(nowIso);
 
-    // Buscar un job PENDING que no tenga otro job del mismo documento ya en
-    // PROCESSING ni un PENDING más antiguo (FIFO estricto por documento).
+    // Buscar un job PENDING que no tenga otro job ACTIVO más antiguo
+    // del mismo documento. Esto garantiza un lock por documento: solo se
+    // entrega el job activo más antiguo de cada documento a la vez.
     const candidate = db
       .prepare(
         `SELECT j.id
@@ -275,7 +216,8 @@ function claimNextJob(owner, leaseMs, maxAttempts = 3) {
             AND NOT EXISTS (
               SELECT 1 FROM job_queue o
                WHERE o.document = j.document
-                 AND (o.status = 'PROCESSING' OR (o.status = 'PENDING' AND o.id < j.id))
+                 AND o.status IN ('PENDING','PROCESSING')
+                 AND o.id < j.id
             )
           ORDER BY j.priority DESC, j.id ASC
           LIMIT 1`
@@ -299,72 +241,24 @@ function claimNextJob(owner, leaseMs, maxAttempts = 3) {
   });
 }
 
-function markJobDone(id, payload = null, lockOwner = null) {
+function markJobDone(id, payload = null) {
   const db = getDb();
-  const payloadJson =
-    payload !== null && payload !== undefined ? JSON.stringify(payload) : null;
-  const res = db
-    .prepare(
-      `UPDATE job_queue
-          SET status='DONE', lock_owner=NULL, lease_until=NULL,
-              completed_at=?, error=NULL, payload=COALESCE(?, payload)
-        WHERE id=? AND (? IS NULL OR (status='PROCESSING' AND lock_owner=?))`
-    )
-    .run(nowLocal(), payloadJson, id, lockOwner, lockOwner);
-  return res.changes > 0;
+  db.prepare(
+    `UPDATE job_queue
+        SET status='DONE', lock_owner=NULL, lease_until=NULL,
+            completed_at=?, error=NULL, payload=?
+      WHERE id=?`
+  ).run(JSON.stringify(payload || {}), nowLocal(), id);
 }
 
-function markJobFailed(id, error, lockOwner = null) {
+function markJobFailed(id, error) {
   const db = getDb();
-  const res = db
-    .prepare(
-      `UPDATE job_queue
-          SET status='FAILED', lock_owner=NULL, lease_until=NULL,
-              completed_at=?, error=?
-        WHERE id=? AND (? IS NULL OR (status='PROCESSING' AND lock_owner=?))`
-    )
-    .run(nowLocal(), String(error || '').slice(0, 2000), id, lockOwner, lockOwner);
-  return res.changes > 0;
-}
-
-function completeJobAndTransfer(jobId, requestId, lockOwner, result) {
-  const db = getDb();
-  return runInImmediateTx(db, () => {
-    const jobRes = db
-      .prepare(
-        `UPDATE job_queue
-            SET status='DONE', lock_owner=NULL, lease_until=NULL, completed_at=?, error=NULL
-          WHERE id=? AND status='PROCESSING' AND lock_owner=?`
-      )
-      .run(nowLocal(), jobId, lockOwner);
-    if (jobRes.changes === 0) return { changed: false };
-    db.prepare(
-      `UPDATE transfer_requests
-          SET status='SUCCESS', source_branch=?, completed_at=?, error_message=NULL, updated_at=?
-        WHERE id=?`
-    ).run(result.sourceBranch || null, new Date().toISOString(), nowLocal(), requestId);
-    return { changed: true };
-  });
-}
-
-function failJobAndTransfer(jobId, requestId, lockOwner, errorMessage) {
-  const db = getDb();
-  return runInImmediateTx(db, () => {
-    const jobRes = db
-      .prepare(
-        `UPDATE job_queue
-            SET status='FAILED', lock_owner=NULL, lease_until=NULL, completed_at=?, error=?
-          WHERE id=? AND status='PROCESSING' AND lock_owner=?`
-      )
-      .run(nowLocal(), String(errorMessage || '').slice(0, 2000), jobId, lockOwner);
-    if (jobRes.changes === 0) return { changed: false };
-    db.prepare(
-      `UPDATE transfer_requests
-          SET status='FAILED', error_message=?, completed_at=?, updated_at=?
-        WHERE id=?`
-    ).run(String(errorMessage || '').slice(0, 2000), new Date().toISOString(), nowLocal(), requestId);
-    return { changed: true };
-  });
+  db.prepare(
+    `UPDATE job_queue
+        SET status='FAILED', lock_owner=NULL, lease_until=NULL,
+            completed_at=?, error=?
+      WHERE id=?`
+  ).run(nowLocal(), String(error || '').slice(0, 2000), id);
 }
 
 // ---------------------------------------------------------------------
@@ -515,60 +409,11 @@ function updateAllowedNumber(currentPhone, fields = {}) {
  * @param {string} phone
  * @returns {string|null}
  */
-function listAllowedNumbersMap() {
-  const db = getDb();
-  const rows = db.prepare('SELECT phone_number, label FROM allowed_numbers').all();
-  const map = new Map();
-  for (const r of rows) {
-    map.set(normalizePhoneKey(r.phone_number), r.label || null);
-  }
-  return map;
-}
-
 function getNumberLabel(phone) {
   const db = getDb();
   const key = normalizePhoneKey(phone);
   const row = db.prepare('SELECT label FROM allowed_numbers WHERE phone_number = ?').get(key);
   return row && row.label ? row.label : null;
-}
-
-function pruneOldActivityLogs(days = 30) {
-  const db = getDb();
-  const cutoff = new Date(Date.now() - Math.max(1, Number(days) || 30) * 86400000);
-  const cutoffLocal = cutoff
-    .toLocaleString('sv-SE', { timeZone: config.timezone })
-    .replace('T', ' ');
-  const res = db
-    .prepare('DELETE FROM activity_logs WHERE created_at < ?')
-    .run(cutoffLocal);
-  return res.changes || 0;
-}
-
-function recoverStaleSuperflexRequests() {
-  const db = getDb();
-  const now = nowLocal();
-  const completedAt = new Date().toISOString();
-  const msg = 'El servidor se reinició antes de completar la solicitud. Reintente el comando.';
-  const papRes = db
-    .prepare(
-      `UPDATE papeleria_requests
-          SET status='FAILED', error_code='INTERRUPTED', error_message=?,
-              completed_at=?, updated_at=?
-        WHERE status IN ('PENDING','PROCESSING')`
-    )
-    .run(msg, completedAt, now);
-  const pwdRes = db
-    .prepare(
-      `UPDATE password_reset_requests
-          SET status='FAILED', error_code='INTERRUPTED', error_message=?,
-              completed_at=?, updated_at=?
-        WHERE status IN ('PENDING','PROCESSING')`
-    )
-    .run(msg, completedAt, now);
-  return {
-    papeleriaRecovered: papRes.changes || 0,
-    passwordResetRecovered: pwdRes.changes || 0,
-  };
 }
 
 // ---------------------------------------------------------------------
@@ -613,7 +458,7 @@ function listUsers() {
   const db = getDb();
   return db
     .prepare(
-      `SELECT id, username, role, display_name, enabled, token_version, created_by,
+      `SELECT id, username, role, display_name, enabled, created_by,
               created_at, updated_at
          FROM users ORDER BY id ASC`
     )
@@ -632,32 +477,17 @@ function updateUser(id, fields) {
   ];
   const sets = [];
   const params = [];
-  let shouldBumpToken = false;
   for (const key of allowed) {
     if (key in fields) {
       sets.push(`${key} = ?`);
       params.push(fields[key]);
-      if (key === 'password_hash' || key === 'role' || key === 'enabled') {
-        shouldBumpToken = true;
-      }
     }
   }
   if (sets.length === 0) return false;
-  if (shouldBumpToken) {
-    sets.push('token_version = token_version + 1');
-  }
   sets.push('updated_at = ?');
   params.push(nowLocal());
   params.push(id);
   const res = db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...params);
-  return res.changes > 0;
-}
-
-function bumpUserTokenVersion(id) {
-  const db = getDb();
-  const res = db
-    .prepare('UPDATE users SET token_version = token_version + 1, updated_at = ? WHERE id = ?')
-    .run(nowLocal(), id);
   return res.changes > 0;
 }
 
@@ -917,58 +747,51 @@ function dispatchSchedule(id, opts = {}) {
  */
 function syncScheduleStatuses() {
   const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT s.id, s.status, s.request_id, s.created_by_username,
+              s.created_by_user_id, t.status AS req_status,
+              t.error_message, t.completed_at
+         FROM schedules s
+         JOIN transfer_requests t ON t.id = s.request_id
+        WHERE s.status IN ('QUEUED','PROCESSING') AND s.request_id IS NOT NULL`
+    )
+    .all();
+
   const map = {
     PENDING: 'QUEUED',
     PROCESSING: 'PROCESSING',
     SUCCESS: 'SUCCESS',
     FAILED: 'FAILED',
   };
+  const updated = [];
 
-  return runInImmediateTx(db, () => {
-    const rows = db
-      .prepare(
-        `SELECT s.id, s.status, s.request_id, s.created_by_username,
-                s.created_by_user_id, t.status AS req_status,
-                t.error_message, t.completed_at
-           FROM schedules s
-           JOIN transfer_requests t ON t.id = s.request_id
-          WHERE s.status IN ('QUEUED','PROCESSING') AND s.request_id IS NOT NULL`
-      )
-      .all();
-
-    const updated = [];
-    for (const r of rows) {
-      const next = map[r.req_status];
-      if (!next || next === r.status) continue;
-      const terminal = next === 'SUCCESS' || next === 'FAILED';
-      const res = db
-        .prepare(
-          `UPDATE schedules
-              SET status=?, updated_at=?, executed_at=?, error_message=?, result_message=?
-            WHERE id=? AND status=?`
-        )
-        .run(
-          next,
-          nowLocal(),
-          terminal ? (r.completed_at || nowLocal()) : null,
-          next === 'FAILED' ? (r.error_message || null) : null,
-          next === 'SUCCESS' ? 'Traslado ejecutado correctamente' : null,
-          r.id,
-          r.status
-        );
-      if (res.changes > 0) {
-        insertScheduleAudit({
-          schedule_id: r.id,
-          action: next === 'SUCCESS' ? 'EXECUTED' : next === 'FAILED' ? 'FAILED' : 'STATUS_CHANGED',
-          actor_username: 'sistema',
-          actor_user_id: null,
-          details: { status: next },
-        });
-        updated.push(r.id);
-      }
-    }
-    return updated;
-  });
+  for (const r of rows) {
+    const next = map[r.req_status];
+    if (!next || next === r.status) continue;
+    const terminal = next === 'SUCCESS' || next === 'FAILED';
+    db.prepare(
+      `UPDATE schedules
+          SET status=?, updated_at=?, executed_at=?, error_message=?, result_message=?
+        WHERE id=?`
+    ).run(
+      next,
+      nowLocal(),
+      terminal ? (r.completed_at || nowLocal()) : null,
+      next === 'FAILED' ? (r.error_message || null) : null,
+      next === 'SUCCESS' ? 'Traslado ejecutado correctamente' : null,
+      r.id
+    );
+    insertScheduleAudit({
+      schedule_id: r.id,
+      action: next === 'SUCCESS' ? 'EXECUTED' : next === 'FAILED' ? 'FAILED' : 'STATUS_CHANGED',
+      actor_username: 'sistema',
+      actor_user_id: null,
+      details: { status: next },
+    });
+    updated.push(r.id);
+  }
+  return updated;
 }
 
 function insertScheduleAudit(entry) {
@@ -1090,8 +913,8 @@ function listPapeleriaRequests(opts = {}) {
   const where = [];
   const params = [];
   if (company) {
-    where.push('(company = ? OR company LIKE ?)');
-    params.push(company, `%${company}%`);
+    where.push('company = ?');
+    params.push(company);
   }
   if (status) {
     where.push('status = ?');
@@ -1117,8 +940,8 @@ function countPapeleriaRequests(opts = {}) {
   const where = [];
   const params = [];
   if (company) {
-    where.push('(company = ? OR company LIKE ?)');
-    params.push(company, `%${company}%`);
+    where.push('company = ?');
+    params.push(company);
   }
   if (status) {
     where.push('status = ?');
@@ -1220,8 +1043,8 @@ function listPasswordResetRequests(opts = {}) {
   const where = [];
   const params = [];
   if (company) {
-    where.push('(company = ? OR company LIKE ?)');
-    params.push(company, `%${company}%`);
+    where.push('company = ?');
+    params.push(company);
   }
   if (status) {
     where.push('status = ?');
@@ -1247,8 +1070,8 @@ function countPasswordResetRequests(opts = {}) {
   const where = [];
   const params = [];
   if (company) {
-    where.push('(company = ? OR company LIKE ?)');
-    params.push(company, `%${company}%`);
+    where.push('company = ?');
+    params.push(company);
   }
   if (status) {
     where.push('status = ?');
@@ -1290,52 +1113,50 @@ function listPaperAlertStates() {
 function upsertPaperAlertState(company, fields = {}) {
   const db = getDb();
   const key = String(company || '').trim().toUpperCase();
+  const existing = getPaperAlertState(key);
   const now = nowLocal();
 
-  return runInImmediateTx(db, () => {
-    const existing = getPaperAlertState(key);
-    if (!existing) {
-      db.prepare(
-        `INSERT INTO paper_inventory_alert_state
-           (company, last_available_rolls, low_alert_sent, exhausted_alert_sent,
-            low_alert_sent_at, exhausted_alert_sent_at, last_checked_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        key,
-        fields.last_available_rolls !== undefined ? fields.last_available_rolls : null,
-        fields.low_alert_sent ? 1 : 0,
-        fields.exhausted_alert_sent ? 1 : 0,
-        fields.low_alert_sent_at || null,
-        fields.exhausted_alert_sent_at || null,
-        fields.last_checked_at || now,
-        now
-      );
-      return getPaperAlertState(key);
-    }
-
-    const allowed = [
-      'last_available_rolls',
-      'low_alert_sent',
-      'exhausted_alert_sent',
-      'low_alert_sent_at',
-      'exhausted_alert_sent_at',
-      'last_checked_at',
-    ];
-    const sets = [];
-    const params = [];
-    for (const k of allowed) {
-      if (k in fields) {
-        sets.push(`${k} = ?`);
-        params.push(fields[k]);
-      }
-    }
-    sets.push('updated_at = ?');
-    params.push(now, key);
-    db.prepare(`UPDATE paper_inventory_alert_state SET ${sets.join(', ')} WHERE company = ?`).run(
-      ...params
+  if (!existing) {
+    db.prepare(
+      `INSERT INTO paper_inventory_alert_state
+         (company, last_available_rolls, low_alert_sent, exhausted_alert_sent,
+          low_alert_sent_at, exhausted_alert_sent_at, last_checked_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      key,
+      fields.last_available_rolls !== undefined ? fields.last_available_rolls : null,
+      fields.low_alert_sent ? 1 : 0,
+      fields.exhausted_alert_sent ? 1 : 0,
+      fields.low_alert_sent_at || null,
+      fields.exhausted_alert_sent_at || null,
+      fields.last_checked_at || now,
+      now
     );
     return getPaperAlertState(key);
-  });
+  }
+
+  const allowed = [
+    'last_available_rolls',
+    'low_alert_sent',
+    'exhausted_alert_sent',
+    'low_alert_sent_at',
+    'exhausted_alert_sent_at',
+    'last_checked_at',
+  ];
+  const sets = [];
+  const params = [];
+  for (const k of allowed) {
+    if (k in fields) {
+      sets.push(`${k} = ?`);
+      params.push(fields[k]);
+    }
+  }
+  sets.push('updated_at = ?');
+  params.push(now, key);
+  db.prepare(`UPDATE paper_inventory_alert_state SET ${sets.join(', ')} WHERE company = ?`).run(
+    ...params
+  );
+  return getPaperAlertState(key);
 }
 
 function createPaperAlertLog(entry) {
@@ -1445,15 +1266,9 @@ function listPaperAlertLogsByEvent(alertEventId) {
     .all(alertEventId);
 }
 
-function runInTx(fn) {
-  return runInImmediateTx(getDb(), fn);
-}
-
 module.exports = {
-  runInTx,
   // transfer_requests
   createTransferRequest,
-  createTransferAndEnqueue,
   findTransferRequestByMessageId,
   getTransferRequestById,
   updateTransferRequest,
@@ -1465,16 +1280,12 @@ module.exports = {
   claimNextJob,
   markJobDone,
   markJobFailed,
-  completeJobAndTransfer,
-  failJobAndTransfer,
   // activity_logs
   insertLog,
   listActivityLogs,
   listRecentErrors,
-  pruneOldActivityLogs,
   // allowed_numbers
   listAllowedNumbers,
-  listAllowedNumbersMap,
   isAllowedNumber,
   countAllowedNumbers,
   addAllowedNumber,
@@ -1488,7 +1299,6 @@ module.exports = {
   findUserById,
   listUsers,
   updateUser,
-  bumpUserTokenVersion,
   countUsers,
   // schedules
   createSchedule,
@@ -1509,7 +1319,6 @@ module.exports = {
   updatePapeleriaRequest,
   listPapeleriaRequests,
   countPapeleriaRequests,
-  recoverStaleSuperflexRequests,
   // password_reset_requests
   createPasswordResetRequest,
   findPasswordResetRequestByMessageId,

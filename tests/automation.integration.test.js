@@ -3,7 +3,7 @@
 // Prueba de integración REAL del flujo con Puppeteer contra un sistema web
 // simulado que replica la estructura del BusinessNET real:
 // login (Cerberus) -> módulo APUESTAS -> horariopersonas
-// -> buscar persona -> filtrar activo (Fecha final = null) -> editar sucursal -> verificar.
+// -> buscar persona -> agregar horario en destino (cierre automático del anterior).
 
 const path = require('node:path');
 const { test } = require('node:test');
@@ -57,12 +57,9 @@ function configureForMock() {
     shiftsContainer: '#formHorariopersonas\\:dtHorariopersona_data',
     shiftRow: 'tr',
     shiftCells: {
-      branch: 1, name: 2, shiftType: 3, startTime: 4,
-      endTime: 5, dayType: 6, startDate: 7, endDate: 8,
+      branch: 0, name: 1, shiftType: 2, startTime: 3,
+      endTime: 4, dayType: 5, startDate: 6, endDate: 7,
     },
-    editDialog: '#formEditarHorario',
-    editEndDateField: '#formEditarHorario\\:popupButtonCal_input',
-    editSaveButton: '#formEditarHorario\\:guardar',
     selectAllCheckbox: '#formHorariopersonas\\:dtHorariopersona_checkbox',
     selectionInput: '#formHorariopersonas\\:dtHorariopersona_selection',
     newShiftButton: '#formHorariopersonas\\:btnAgregarHorario',
@@ -95,16 +92,16 @@ function configureForMock() {
   };
 }
 
-test('flujo completo: traslado real con Puppeteer contra mock (edición + verificación)', async () => {
+test('flujo completo: traslado real con Puppeteer contra mock (add con cierre automático)', async () => {
   configureForMock();
   const result = await executeTransfer({
-    document: '1234567890', // tiene horario activo en NORTE
-    branch: 'SUR',
+    document: '1234567890', // tiene horario activo en Sucursal Norte
+    branch: 'SUR', // código que resuelve a Sucursal Sur
     requestId: 1,
   });
   await browser.closeBrowser();
   assert.equal(result.ok, true, 'El traslado debe tener éxito. Error: ' + result.error);
-  assert.equal(result.sourceBranch, 'NORTE');
+  assert.equal(result.sourceBranch, 'Sucursal Norte');
   assert.equal(result.destinationBranch, 'SUR');
   assert.ok(result.at instanceof Date);
 });
@@ -145,14 +142,14 @@ test('persona inexistente -> error DOCUMENT_NOT_FOUND', async () => {
   assert.equal(result.errorCode, 'DOCUMENT_NOT_FOUND');
 });
 
-test('sucursal destino inexistente -> error CONSISTENCY en verificación', async () => {
+test('sucursal destino inexistente -> error BRANCH_NOT_FOUND', async () => {
   configureForMock();
   const result = await executeTransfer({
     document: '1234567890',
-    branch: 'ZZZ', // código que no resuelve a ninguna sucursal en mock
+    branch: 'ZZZ', // código que no resuelve a ninguna sucursal
     requestId: 5,
   });
   await browser.closeBrowser();
   assert.equal(result.ok, false);
-  assert.equal(result.errorCode, 'CONSISTENCY');
+  assert.equal(result.errorCode, 'BRANCH_NOT_FOUND');
 });

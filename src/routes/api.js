@@ -14,7 +14,7 @@ const repo = require('../database/repository');
  * - Basic Auth como alternativa para clientes API (admin de .env o usuarios).
  */
 
-async function requireAuth(req, res, next) {
+function requireAuth(req, res, next) {
   // 1. Cookie de sesión (login via formulario)
   if (req.auth) return next();
 
@@ -25,10 +25,7 @@ async function requireAuth(req, res, next) {
     const decoded = Buffer.from(b64, 'base64').toString('utf8');
     const idx = decoded.indexOf(':');
     if (idx >= 0) {
-      const user = await auth.authenticateAsync(
-        decoded.slice(0, idx),
-        decoded.slice(idx + 1)
-      );
+      const user = auth.authenticate(decoded.slice(0, idx), decoded.slice(idx + 1));
       if (user) {
         req.auth = user;
         req.authenticatedUser = user.username;

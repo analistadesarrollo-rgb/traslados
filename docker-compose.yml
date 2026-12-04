@@ -5,25 +5,15 @@ services:
       dockerfile: Dockerfile
     container_name: transfer-bot
     restart: always
-    init: true
-    shm_size: '512m'
-    mem_limit: 1536m
-    stop_grace_period: 30s
     env_file:
       - .env
     volumes:
       - ${TRANSFER_BOT_DATA_DIR:-./data}:/app/data
       - ${TRANSFER_BOT_LOGS_DIR:-./logs}:/app/logs
-      - ${TRANSFER_BOT_SCREENSHOTS_DIR:-./screenshots}:/app/screenshots
     environment:
       - TZ=America/Bogota
       - SUPERFLEX_SERVIRED_URL=http://superflex-servired:3001
       - SUPERFLEX_MULTIRED_URL=http://superflex-multired:3002
-    logging:
-      driver: json-file
-      options:
-        max-size: "20m"
-        max-file: "5"
     networks:
       - red-gane-int
 
@@ -34,10 +24,6 @@ services:
     container_name: superflex-servired
     hostname: superflex-servired
     restart: always
-    init: true
-    shm_size: '512m'
-    mem_limit: 1024m
-    stop_grace_period: 30s
     mac_address: "${SUPERFLEX_SERVIRED_MAC:-02:42:ac:19:01:01}"
     env_file:
       - .env
@@ -52,11 +38,6 @@ services:
       - SUPERFLEX_USER=${SUPERFLEX_SERVIRED_USER:-123456}
       - SUPERFLEX_PASSWORD=${SUPERFLEX_SERVIRED_PASSWORD:-}
       - SUPERFLEX_PROFILE_DIR=/app/data/superflex-session
-    logging:
-      driver: json-file
-      options:
-        max-size: "20m"
-        max-file: "5"
     networks:
       - red-gane-int
 
@@ -67,10 +48,6 @@ services:
     container_name: superflex-multired
     hostname: superflex-multired
     restart: always
-    init: true
-    shm_size: '512m'
-    mem_limit: 1024m
-    stop_grace_period: 30s
     mac_address: "${SUPERFLEX_MULTIRED_MAC:-02:42:ac:19:02:02}"
     env_file:
       - .env
@@ -85,29 +62,17 @@ services:
       - SUPERFLEX_USER=${SUPERFLEX_MULTIRED_USER:-1234567}
       - SUPERFLEX_PASSWORD=${SUPERFLEX_MULTIRED_PASSWORD:-}
       - SUPERFLEX_PROFILE_DIR=/app/data/superflex-session
-    logging:
-      driver: json-file
-      options:
-        max-size: "20m"
-        max-file: "5"
     networks:
       - red-gane-int
 
   nginx:
-    image: nginx:stable-alpine
+    image: nginx:stable-alpine3.19-slim
     container_name: transfer-bot-nginx
     restart: always
-    mem_limit: 256m
     volumes:
       - ./config/nginx.conf:/etc/nginx/nginx.conf:ro
     depends_on:
-      app:
-        condition: service_healthy
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+      - app
     networks:
       - red-gane-int
 

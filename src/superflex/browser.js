@@ -14,22 +14,6 @@ const logger = require('../logger').child('superflex.browser');
 let browser = null;
 let sharedPage = null;
 let securityPage = null;
-const resetListeners = new Set();
-
-function onBrowserReset(fn) {
-  if (typeof fn === 'function') resetListeners.add(fn);
-  return () => resetListeners.delete(fn);
-}
-
-function notifyBrowserReset() {
-  for (const fn of resetListeners) {
-    try {
-      fn();
-    } catch (_) {
-      /* ignore */
-    }
-  }
-}
 
 function resolveChromePath() {
   if (config.automation.chromePath && fs.existsSync(config.automation.chromePath)) {
@@ -99,7 +83,6 @@ async function getBrowser() {
     browser = null;
     sharedPage = null;
     securityPage = null;
-    notifyBrowserReset();
   });
 
   return browser;
@@ -141,7 +124,6 @@ async function getSecurityPage() {
 async function closeBrowser() {
   sharedPage = null;
   securityPage = null;
-  notifyBrowserReset();
   if (browser && browser.isConnected()) {
     await browser.close();
   }
@@ -200,7 +182,6 @@ module.exports = {
   getPage,
   getSecurityPage,
   closeBrowser,
-  onBrowserReset,
   isLaunched,
   captureEvidence,
   cleanProfileLocks,

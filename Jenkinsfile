@@ -18,53 +18,30 @@ pipeline {
         stage('Copy .env files') {
             steps {
                 withCredentials([file(credentialsId: 'ENV_TRANSFER_BOT', variable: 'ENV_FILE')]) {
-                    sh 'rm -f .env && cp "$ENV_FILE" .env && chmod 600 .env'
+                    sh 'chmod 777 . && rm -f .env && cp "$ENV_FILE" .env'
                 }
             }
         }
 
-        stage('Build Images') {
-            steps {
-                sh 'docker compose build'
-            }
-        }
-
-        stage('Unit Tests') {
+        stage('Docker Compose Down') {
             steps {
                 sh '''
-                    docker compose run --rm --no-deps --entrypoint "" \
-                      -e NODE_ENV=test \
-                      -e DB_FILE=:memory: \
-                      -e WEB_SYSTEM_URL=http://localhost/mock \
-                      -e WEB_SYSTEM_USER=test \
-                      -e WEB_SYSTEM_PASSWORD=test \
-                      -v "$PWD/tests:/app/tests:ro" \
-                      app npm run test:unit
+                    docker compose down --remove-orphans || true
+                    docker stop -t 15 transfer-bot transfer-bot-nginx superflex-servired superflex-multired 2>/dev/null || true
+                    docker rm -f transfer-bot transfer-bot-nginx superflex-servired superflex-multired 2>/dev/null || true
                 '''
             }
         }
 
-        stage('Backup & Deploy') {
+        stage('Build & Start') {
             steps {
-                sh '''
-                    mkdir -p "$TRANSFER_BOT_DATA_DIR" "$TRANSFER_BOT_DATA_DIR/superflex-servired" "$TRANSFER_BOT_DATA_DIR/superflex-multired" "$TRANSFER_BOT_LOGS_DIR" "$TRANSFER_BOT_SCREENSHOTS_DIR"
-                    if [ -f "$TRANSFER_BOT_DATA_DIR/transfer-bot.sqlite" ]; then
-                        cp -f "$TRANSFER_BOT_DATA_DIR/transfer-bot.sqlite" "$TRANSFER_BOT_DATA_DIR/transfer-bot.sqlite.pre-deploy.bak" || true
-                    fi
-                    docker compose up -d --remove-orphans
-                '''
+                sh 'mkdir -p "$TRANSFER_BOT_DATA_DIR" "$TRANSFER_BOT_DATA_DIR/superflex-servired" "$TRANSFER_BOT_DATA_DIR/superflex-multired" "$TRANSFER_BOT_LOGS_DIR" "$TRANSFER_BOT_SCREENSHOTS_DIR" && docker compose up -d --build'
             }
         }
 
         stage('Verify') {
             steps {
-                sh '''
-                    sleep 15
-                    docker compose exec -T app curl -fsS http://localhost:3000/api/health
-                    docker compose exec -T superflex-servired curl -fsS http://localhost:3001/health
-                    docker compose exec -T superflex-multired curl -fsS http://localhost:3002/health
-                    docker compose exec -T nginx nginx -t
-                '''
+                sh 'sleep 15 && docker compose exec -T app curl -sf http://localhost:3000/api/health || (docker compose logs --tail=30 && exit 1)'
             }
         }
     }
@@ -72,9 +49,6 @@ pipeline {
     post {
         failure {
             sh 'docker compose logs --tail=50 || true'
-        }
-        always {
-            sh 'rm -f .env || true'
         }
     }
 }

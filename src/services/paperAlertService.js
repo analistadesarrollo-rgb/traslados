@@ -5,7 +5,6 @@ const { Mutex } = require('async-mutex');
 const config = require('../config');
 const repo = require('../database/repository');
 const logger = require('../logger').child('paperAlertService');
-const superflexMutex = require('./superflexMutex');
 
 /**
  * Servicio de alertas automáticas de inventario de papelería por WhatsApp.
@@ -235,10 +234,6 @@ async function dispatchAlertEvent({
       }
     }
   }
-
-  const finalRows = repo.listPaperAlertLogsByEvent(alertEventId);
-  const sentCount = finalRows.filter((r) => r.status === LOG_STATUS.SENT).length;
-  return { sentCount, totalCount: finalRows.length };
 }
 
 /**
@@ -305,16 +300,6 @@ async function evaluateAndNotify({
           alertType: ALERT_TYPES.EXHAUSTED,
         };
       }
-      if (opts.recipients.length === 0) {
-        repo.upsertPaperAlertState(compKey, {
-          last_available_rolls: 0,
-          last_checked_at: nowIso,
-        });
-        return {
-          action: 'no_recipients',
-          alertType: ALERT_TYPES.EXHAUSTED,
-        };
-      }
       // Si cayó directo a 0 sin haber enviado alerta previa de <= 20, marca ambas
       // para evitar enviar dos alertas consecutivas por el mismo evento.
       repo.upsertPaperAlertState(compKey, {
@@ -343,17 +328,6 @@ async function evaluateAndNotify({
       };
     }
 
-    if (opts.recipients.length === 0) {
-      repo.upsertPaperAlertState(compKey, {
-        last_available_rolls: rolls,
-        last_checked_at: nowIso,
-      });
-      return {
-        action: 'no_recipients',
-        alertType: ALERT_TYPES.LOW_INVENTORY,
-      };
-    }
-
     repo.upsertPaperAlertState(compKey, {
       last_available_rolls: rolls,
       low_alert_sent: 1,
@@ -370,6 +344,20 @@ async function evaluateAndNotify({
   if (decision.action !== 'send') {
     return {
       action: decision.action,
+      alertType: decision.alertType,
+      availableRolls: rolls,
+      sent: false,
+    };
+  }
+
+  if (opts.recipients.length === 0) {
+    logger.warn('Alerta requerida pero no hay destinatarios configurados', {
+      company: compKey,
+      alertType: decision.alertType,
+      availableRolls: rolls,
+    });
+    return {
+      action: 'no_recipients',
       alertType: decision.alertType,
       availableRolls: rolls,
       sent: false,
@@ -399,37 +387,15 @@ async function evaluateAndNotify({
     });
   });
 
-  const deliveryPromise = superflexMutex.track(
-    deliveryMutex.runExclusive(async () => {
-      const dispatchRes = await dispatchAlertEvent({
-        alertEventId,
-        company: compKey,
-        alertType: decision.alertType,
-        sendToPhone,
-        opts,
-      });
-      if (dispatchRes && dispatchRes.sentCount === 0) {
-        await stateMutex.runExclusive(async () => {
-          if (decision.alertType === ALERT_TYPES.EXHAUSTED) {
-            repo.upsertPaperAlertState(compKey, {
-              exhausted_alert_sent: 0,
-              exhausted_alert_sent_at: null,
-            });
-          } else {
-            repo.upsertPaperAlertState(compKey, {
-              low_alert_sent: 0,
-              low_alert_sent_at: null,
-            });
-          }
-        });
-        logger.warn(
-          'Ningún destinatario recibió la alerta de inventario; estado revertido para permitir reintento',
-          { alertEventId, company: compKey, alertType: decision.alertType }
-        );
-      }
-      return dispatchRes;
-    })
-  );
+  const deliveryPromise = deliveryMutex.runExclusive(async () => {
+    await dispatchAlertEvent({
+      alertEventId,
+      company: compKey,
+      alertType: decision.alertType,
+      sendToPhone,
+      opts,
+    });
+  });
 
   deliveryPromise.catch((err) => {
     logger.error('Error inesperado en cola secuencial de alertas', {

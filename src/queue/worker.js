@@ -5,6 +5,7 @@ const repo = require('../database/repository');
 const logger = require('../logger').child('worker');
 const automation = require('../automation');
 const transferService = require('../services/transferService');
+const errors = require('../automation/errors');
 
 /**
  * Worker de procesamiento de traslados.
@@ -12,9 +13,17 @@ const transferService = require('../services/transferService');
  * Extrae trabajos de la cola (job_queue), los procesa de forma SERIALIZADA
  * por documento (el lock atómico por documento de repository.claimNextJob
  * garantiza que dos traslados del mismo colocador nunca corran a la vez),
- * actualiza la solicitud atómicamente y envía la respuesta de WhatsApp.
+ * actualiza la solicitud y envía la respuesta de WhatsApp.
  */
 
+/**
+ * Arranca el bucle del worker. Debe recibir un sender de WhatsApp para
+ * poder notificar al usuario. Acepta un mock en los tests.
+ *
+ * @param {object} deps
+ * @param {object} deps.sender  {connected:boolean, sendText(phone, text):Promise}
+ * @param {object} [deps.transferExecutor] función ejecutora (para pruebas)
+ */
 function startWorker(deps) {
   const sender = deps.sender;
   const executor =
@@ -29,19 +38,10 @@ function startWorker(deps) {
   const owner = `worker-${process.pid}-${Date.now()}`;
   let running = false;
   let stopRequested = false;
-  let timer = null;
-  let inFlightPromise = null;
-
-  if (config.queue.concurrency > 1) {
-    logger.warn(
-      'WORKER_CONCURRENCY > 1 no está soportado con una sola sesión de navegador; usando concurrencia 1',
-      { configured: config.queue.concurrency }
-    );
-  }
 
   logger.info('Worker iniciado', {
     owner,
-    concurrency: 1,
+    concurrency: config.queue.concurrency,
     pollIntervalMs: config.queue.pollIntervalMs,
   });
 
@@ -51,29 +51,18 @@ function startWorker(deps) {
 
     const payload = safeParse(job.payload);
     const requestId = job.request_id;
-    const execPayload = { ...payload, requestId };
-
     logger.info('Iniciando procesamiento de job', {
       jobId: job.id,
       requestId,
       document: job.document,
     });
 
-    repo.updateTransferRequest(requestId, {
-      status: 'PROCESSING',
-      started_at: new Date().toISOString(),
-    });
-    if (payload.scheduleId) {
-      try {
-        repo.syncScheduleStatuses();
-      } catch (_) {
-        /* best-effort */
-      }
-    }
+    // Marcar solicitud como PROCESSING
+    repo.updateTransferRequest(requestId, { status: 'PROCESSING', started_at: new Date().toISOString() });
 
     let result;
     try {
-      result = await executor(execPayload);
+      result = await executor(payload);
     } catch (err) {
       result = {
         ok: false,
@@ -82,107 +71,65 @@ function startWorker(deps) {
       };
     }
 
-    if (result && result.ok) {
-      const done = repo.completeJobAndTransfer(job.id, requestId, owner, result);
-      if (payload.scheduleId) {
-        try {
-          repo.syncScheduleStatuses();
-        } catch (_) {
-          /* best-effort */
-        }
-      }
-      if (done.changed) {
-        const tr = repo.getTransferRequestById(requestId);
-        const reply = transferService.buildSuccessReply({
-          document: tr.document,
-          source_branch: result.sourceBranch,
-          destination_branch: tr.destination_branch,
-        });
-        await notifyIfNeeded(sender, payload, reply);
-        logger.info('Traslado realizado', { requestId, jobId: job.id });
-      } else {
-        logger.warn('Job ya fue reclamado/cerrado por otro owner; omitiendo notificación duplicada', {
-          requestId,
-          jobId: job.id,
-        });
-      }
+    // Actualizar solicitud según resultado
+    if (result.ok) {
+      repo.updateTransferRequest(requestId, {
+        status: 'SUCCESS',
+        source_branch: result.sourceBranch,
+        completed_at: new Date().toISOString(),
+        error_message: null,
+      });
+      repo.markJobDone(job.id, { result });
+      const tr = repo.getTransferRequestById(requestId);
+      const reply = transferService.buildSuccessReply({
+        document: tr.document,
+        source_branch: result.sourceBranch,
+        destination_branch: tr.destination_branch,
+      });
+      await notifyIfNeeded(sender, payload, reply);
+      logger.info('Traslado realizado', { requestId, jobId: job.id });
     } else {
-      const errMsg = (result && result.error) || 'Error inesperado';
-      const failed = repo.failJobAndTransfer(job.id, requestId, owner, errMsg);
-      if (payload.scheduleId) {
-        try {
-          repo.syncScheduleStatuses();
-        } catch (_) {
-          /* best-effort */
-        }
-      }
-      if (failed.changed) {
-        const tr = repo.getTransferRequestById(requestId);
-        const reply = buildErrorReply(result || { error: errMsg }, tr);
-        await notifyIfNeeded(sender, payload, reply);
-        logger.info('Traslado fallido', {
-          requestId,
-          jobId: job.id,
-          code: result && result.errorCode,
-        });
-      }
+      repo.updateTransferRequest(requestId, {
+        status: 'FAILED',
+        error_message: result.error,
+        completed_at: new Date().toISOString(),
+      });
+      repo.markJobFailed(job.id, result.error);
+      const tr = repo.getTransferRequestById(requestId);
+      const reply = buildErrorReply(result, tr);
+      await notifyIfNeeded(sender, payload, reply);
+      logger.info('Traslado fallido', { requestId, jobId: job.id, code: result.errorCode });
     }
 
     return true;
   }
 
-  function scheduleNext(delayMs) {
-    if (stopRequested) return;
-    timer = setTimeout(tick, delayMs);
-    if (typeof timer.unref === 'function') timer.unref();
-  }
-
   async function tick() {
-    timer = null;
     if (stopRequested) return;
-    const p = (async () => {
-      try {
-        const processed = await processOne();
-        scheduleNext(processed ? 20 : config.queue.pollIntervalMs);
-      } catch (err) {
-        logger.error('Error en el tick del worker', { error: err.message });
-        scheduleNext(config.queue.pollIntervalMs);
-      }
-    })();
-    inFlightPromise = p;
     try {
-      await p;
-    } finally {
-      if (inFlightPromise === p) inFlightPromise = null;
+      const processed = await processOne();
+      if (processed) {
+        // hay más trabajo, procesar de inmediato
+        setTimeout(tick, 20);
+      } else {
+        setTimeout(tick, config.queue.pollIntervalMs);
+      }
+    } catch (err) {
+      logger.error('Error en el tick del worker', { error: err.message });
+      setTimeout(tick, config.queue.pollIntervalMs);
     }
   }
 
   function start() {
     if (running) return;
-    stopRequested = false;
     running = true;
     tick();
   }
 
-  function stop(timeoutMs = 10000) {
+  function stop() {
     stopRequested = true;
     running = false;
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
     logger.info('Worker detenido (petición)');
-    if (!inFlightPromise) return Promise.resolve();
-    let deadline = null;
-    return Promise.race([
-      inFlightPromise.catch(() => {}),
-      new Promise((resolve) => {
-        deadline = setTimeout(resolve, timeoutMs);
-        if (typeof deadline.unref === 'function') deadline.unref();
-      }),
-    ]).finally(() => {
-      if (deadline) clearTimeout(deadline);
-    });
   }
 
   return { start, stop, owner };
@@ -207,57 +154,38 @@ function buildErrorReply(result, tr) {
     case 'BRANCH_NOT_FOUND':
       return transferService.buildBranchNotFoundReply(tr.destination_branch);
     case 'NOT_IN_BRANCH':
-      return transferService.buildNotInBranchReply(
-        tr.document,
-        (result.extra && result.extra.branch) || 'desconocida'
-      );
+      return transferService.buildNotInBranchReply(tr.document, result.extra?.branch || 'desconocida');
     case 'AUTOMATION_NOT_CONFIGURED':
-      return (
-        '❌ El sistema de automatización aún no está configurado. Contacte al administrador.\n\n' +
-        result.error
-      );
+      return '❌ El sistema de automatización aún no está configurado. Contacte al administrador.\n\n' + result.error;
     default:
       return transferService.buildFailureReply(tr, result.error);
   }
 }
 
+/**
+ * Envía la respuesta de WhatsApp solo si el job proviene de WhatsApp.
+ * Los traslados programados desde el panel llevan `notify:false` para no
+ * intentar escribirle a un número inexistente.
+ */
 async function notifyIfNeeded(sender, payload, text) {
   if (payload.notify === false) return;
   const replyTo = payload.chatId || payload.phoneNumber;
   await safeSend(sender, replyTo, text);
 }
 
-function isSenderConnected(sender) {
-  if (!sender) return false;
-  if (typeof sender.connected === 'function') return !!sender.connected();
-  return sender.connected !== false;
-}
-
 async function safeSend(sender, phone, text) {
-  if (!sender || typeof sender.sendText !== 'function') {
-    logger.warn('No hay sender de WhatsApp disponible, no se envió respuesta', { phone });
-    return;
-  }
-  const maxAttempts = 3;
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    if (!isSenderConnected(sender)) {
-      if (attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, 2000));
-        continue;
-      }
+  try {
+    if (!sender || typeof sender.sendText !== 'function') {
+      logger.warn('No hay sender de WhatsApp disponible, no se envió respuesta', { phone });
+      return;
+    }
+    if (typeof sender.connected === 'function' && !sender.connected()) {
       logger.warn('WhatsApp no conectado, respuesta pendiente no enviada', { phone });
       return;
     }
-    try {
-      await sender.sendText(phone, text);
-      return;
-    } catch (err) {
-      if (attempt < maxAttempts) {
-        await new Promise((r) => setTimeout(r, 2000));
-        continue;
-      }
-      logger.error('Error al enviar respuesta de WhatsApp', { error: err.message, phone });
-    }
+    await sender.sendText(phone, text);
+  } catch (err) {
+    logger.error('Error al enviar respuesta de WhatsApp', { error: err.message, phone });
   }
 }
 

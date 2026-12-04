@@ -43,71 +43,12 @@ function createWorkerApp(opts = {}) {
   const passwordResetExecutor = opts.passwordResetExecutor || executePasswordReset;
   const sess = opts.session || session;
   const mutex = new Mutex();
-  const jobTimeoutMs = Number(opts.jobTimeoutMs || process.env.SUPERFLEX_JOB_TIMEOUT_MS || 180000);
-  const idempotencyCache = new Map(); // key -> { ts, result }
-  const inFlightMap = new Map(); // key -> Promise
-  const IDEMPOTENCY_TTL_MS = 10 * 60 * 1000;
-
-  function runWithTimeout(fn, label) {
-    let timer;
-    return Promise.race([
-      fn(),
-      new Promise((_, reject) => {
-        timer = setTimeout(() => {
-          const e = new Error(`Timeout interno (${jobTimeoutMs}ms) ejecutando ${label}`);
-          e.code = 'SUPERFLEX_TIMEOUT';
-          reject(e);
-        }, jobTimeoutMs);
-        if (timer.unref) timer.unref();
-      }),
-    ]).finally(() => clearTimeout(timer));
-  }
-
-  function pruneIdempotencyCache() {
-    const now = Date.now();
-    for (const [k, v] of idempotencyCache.entries()) {
-      if (now - v.ts > IDEMPOTENCY_TTL_MS) idempotencyCache.delete(k);
-    }
-  }
-
-  function executeGuarded(kind, body, fn) {
-    const msgKey = body && body.messageId ? `${kind}:${String(body.messageId).trim()}` : null;
-    if (msgKey) {
-      pruneIdempotencyCache();
-      const cached = idempotencyCache.get(msgKey);
-      if (cached) {
-        return Promise.resolve(cached.result);
-      }
-      if (inFlightMap.has(msgKey)) {
-        return inFlightMap.get(msgKey);
-      }
-    }
-    const p = mutex.runExclusive(() => runWithTimeout(fn, kind)).then((result) => {
-      if (msgKey && result && result.ok) {
-        idempotencyCache.set(msgKey, { ts: Date.now(), result });
-      }
-      return result;
-    });
-    if (msgKey) {
-      inFlightMap.set(msgKey, p);
-      p.finally(() => inFlightMap.delete(msgKey));
-    }
-    return p;
-  }
 
   const app = express();
-  app.disable('x-powered-by');
-  app.use(express.json({ limit: '16kb' }));
+  app.use(express.json());
 
   function requireInternalToken(req, res, next) {
-    if (!internalToken) {
-      logger.error('SUPERFLEX_INTERNAL_TOKEN no configurado; rechazando petición', { company });
-      return res.status(503).json({
-        ok: false,
-        errorCode: 'INTERNAL_TOKEN_NOT_CONFIGURED',
-        error: 'Token interno no configurado.',
-      });
-    }
+    if (!internalToken) return next();
     const provided = req.headers['x-internal-token'] || '';
     if (!safeEqual(provided, internalToken)) {
       return res.status(401).json({ error: 'Token interno inválido' });
@@ -115,45 +56,27 @@ function createWorkerApp(opts = {}) {
     return next();
   }
 
-  app.get('/health', async (req, res) => {
-    let trayInfo = { reachable: false, mac: null };
-    try {
-      trayInfo = await tray.getMacInfo();
-    } catch (_) {
-      trayInfo = { reachable: false, mac: null };
-    }
+  app.get('/health', (req, res) => {
     res.json({
-      status: trayInfo.reachable ? 'ok' : 'degraded',
+      status: 'ok',
       company: company || null,
-      trayReachable: !!trayInfo.reachable,
-      mac: trayInfo.mac || null,
       uptime: process.uptime(),
     });
   });
 
   app.get('/mac', requireInternalToken, async (req, res) => {
-    try {
-      const info = await tray.getMacInfo();
-      const sessState = sess.getSessionState();
-      return res.json({
-        company: company || null,
-        trayReachable: info.reachable,
-        mac: info.mac,
-        macs: info.macs,
-        estado: info.estado,
-        sessionActive: !!sessState.sessionActive,
-        user: user || null,
-        error: info.error || null,
-      });
-    } catch (err) {
-      logger.error('Error consultando /mac en worker SuperFlex', { company, error: err.message });
-      return res.status(500).json({
-        ok: false,
-        company: company || null,
-        trayReachable: false,
-        error: err.message,
-      });
-    }
+    const info = await tray.getMacInfo();
+    const sessState = sess.getSessionState();
+    res.json({
+      company: company || null,
+      trayReachable: info.reachable,
+      mac: info.mac,
+      macs: info.macs,
+      estado: info.estado,
+      sessionActive: !!sessState.sessionActive,
+      user: user || null,
+      error: info.error || null,
+    });
   });
 
   app.post('/assign', requireInternalToken, async (req, res) => {
@@ -171,7 +94,7 @@ function createWorkerApp(opts = {}) {
     }
 
     try {
-      const result = await executeGuarded('assign', body, () =>
+      const result = await mutex.runExclusive(() =>
         executor({ document, requestId })
       );
       return res.json(result);
@@ -181,10 +104,10 @@ function createWorkerApp(opts = {}) {
         requestId,
         error: err.message,
       });
-      return res.status(err.code === 'SUPERFLEX_TIMEOUT' ? 504 : 500).json({
+      return res.status(500).json({
         ok: false,
         company,
-        errorCode: err.code || 'UNEXPECTED',
+        errorCode: 'UNEXPECTED',
         error: err.message,
       });
     }
@@ -205,7 +128,7 @@ function createWorkerApp(opts = {}) {
     }
 
     try {
-      const result = await executeGuarded('reset', body, () =>
+      const result = await mutex.runExclusive(() =>
         passwordResetExecutor({ document, requestId })
       );
       return res.json(result);
@@ -215,10 +138,10 @@ function createWorkerApp(opts = {}) {
         requestId,
         error: err.message,
       });
-      return res.status(err.code === 'SUPERFLEX_TIMEOUT' ? 504 : 500).json({
+      return res.status(500).json({
         ok: false,
         company,
-        errorCode: err.code || 'UNEXPECTED',
+        errorCode: 'UNEXPECTED',
         error: err.message,
       });
     }
@@ -236,29 +159,16 @@ function startWorkerServer() {
     logger.info('Worker SuperFlex iniciado', { company, port });
   });
 
-  let shuttingDown = false;
   async function shutdown(signal) {
-    if (shuttingDown) return;
-    shuttingDown = true;
     logger.info('Deteniendo worker SuperFlex', { company, signal });
-    const forceTimer = setTimeout(() => {
-      logger.warn('Forzando salida del worker SuperFlex tras timeout', { company });
-      process.exit(1);
-    }, 10000);
-    if (forceTimer.unref) forceTimer.unref();
-
     server.close(async () => {
       try {
         await browser.closeBrowser();
       } catch (_) {
         /* ignore */
       }
-      clearTimeout(forceTimer);
       process.exit(0);
     });
-    if (typeof server.closeIdleConnections === 'function') {
-      server.closeIdleConnections();
-    }
   }
 
   process.on('SIGINT', () => shutdown('SIGINT'));

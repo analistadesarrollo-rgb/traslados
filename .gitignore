@@ -2,13 +2,6 @@ node_modules/
 data/
 logs/
 screenshots/
-.wwebjs_cache/
-inspect/
-opencode.txt
 .env
 *.sqlite
-*.sqlite-wal
-*.sqlite-shm
 *.db
-*.bak
-*.log

@@ -22,12 +22,11 @@ const logger = require('../logger').child('automation');
 let browser = null;
 
 async function getChromePath() {
+  if (fs.existsSync(config.automation.chromePath)) {
+    return config.automation.chromePath;
+  }
+  // Intentar detectar Chrome/Edge en rutas comunes
   const candidates = [
-    config.automation.chromePath,
-    process.env.PUPPETEER_EXECUTABLE_PATH,
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
-    '/usr/bin/google-chrome',
     '/Program Files/Google/Chrome/Application/chrome.exe',
     '/Program Files (x86)/Google/Chrome/Application/chrome.exe',
     process.env.LOCALAPPDATA ? `${process.env.LOCALAPPDATA}/Google/Chrome/Application/chrome.exe` : '',
@@ -56,15 +55,11 @@ async function getBrowser() {
   browser = await puppeteer.launch({
     headless: config.automation.headless,
     executablePath,
-    protocolTimeout: 60000,
     args: [
       '--no-sandbox',
       '--disable-setuid-sandbox',
       '--disable-dev-shm-usage',
       '--disable-gpu',
-      '--disable-background-timer-throttling',
-      '--disable-backgrounding-occluded-windows',
-      '--disable-renderer-backgrounding',
       '--window-size=1280,900',
     ],
     defaultViewport: { width: 1280, height: 900 },
@@ -116,18 +111,7 @@ async function captureEvidence(page, label) {
     } catch (_) {
       url = '';
     }
-    let timer;
-    try {
-      await Promise.race([
-        page.screenshot({ path: file, fullPage: true }),
-        new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error('captureEvidence timeout')), 10000);
-          timer.unref?.();
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
+    await page.screenshot({ path: file, fullPage: true });
     logger.info('Evidencia guardada', { file, url, label });
     return file;
   } catch (err) {

@@ -1,6 +1,5 @@
 'use strict';
 
-const crypto = require('node:crypto');
 const path = require('node:path');
 
 // Cargar variables de entorno desde .env (si existe)
@@ -79,7 +78,6 @@ const config = {
   admin: {
     user: process.env.ADMIN_USER || 'admin',
     password: process.env.ADMIN_PASSWORD || '',
-    sessionSecret: process.env.SESSION_SECRET || '',
   },
 
   scheduler: {
@@ -102,13 +100,7 @@ const config = {
       'https://prod-superflex-security.codesa.com.co/sf-admin-web-security/login',
     requestTimeoutMs: intEnv('SUPERFLEX_REQUEST_TIMEOUT_MS', 180000),
     internalToken:
-      process.env.SUPERFLEX_INTERNAL_TOKEN ||
-      (process.env.ADMIN_PASSWORD
-        ? crypto
-            .createHash('sha256')
-            .update(`sf-internal:${process.env.ADMIN_PASSWORD}`)
-            .digest('hex')
-        : ''),
+      process.env.SUPERFLEX_INTERNAL_TOKEN || process.env.ADMIN_PASSWORD || '',
     assignQuantity: intEnv('SUPERFLEX_ASSIGN_QUANTITY', 5),
     trayPort: intEnv('SUPERFLEX_TRAY_PORT', 9494),
     trayHttps: boolEnv('SUPERFLEX_TRAY_HTTPS', false),

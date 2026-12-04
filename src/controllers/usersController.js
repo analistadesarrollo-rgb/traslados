@@ -39,12 +39,12 @@ function listUsers(req, res) {
 }
 
 function validatePassword(password) {
-  return typeof password === 'string' && password.length >= 8 && password.length <= 128;
+  return typeof password === 'string' && password.length >= 8;
 }
 
 function createUser(req, res) {
   const username = String(req.body.username || '').trim();
-  const rawPassword = req.body.password;
+  const password = String(req.body.password || '');
   const role = String(req.body.role || 'scheduler');
   const displayName = req.body.display_name
     ? String(req.body.display_name).trim().slice(0, 120)
@@ -62,10 +62,9 @@ function createUser(req, res) {
   if (!ROLES.includes(role)) {
     return res.status(400).json({ error: 'Rol inválido.' });
   }
-  if (!validatePassword(rawPassword)) {
-    return res.status(400).json({ error: 'La contraseña debe tener entre 8 y 128 caracteres.' });
+  if (!validatePassword(password)) {
+    return res.status(400).json({ error: 'La contraseña debe tener al menos 8 caracteres.' });
   }
-  const password = rawPassword;
   if (repo.findUserByUsername(username)) {
     return res.status(409).json({ error: 'El usuario ya existe.' });
   }
@@ -127,12 +126,13 @@ function updateUser(req, res) {
   }
 
   if (req.body.password !== undefined && req.body.password !== '') {
-    if (!validatePassword(req.body.password)) {
+    const password = String(req.body.password);
+    if (!validatePassword(password)) {
       return res.status(400).json({
-        error: 'La contraseña debe tener entre 8 y 128 caracteres.',
+        error: 'La contraseña debe tener al menos 8 caracteres.',
       });
     }
-    const { hash, salt } = auth.hashPassword(req.body.password);
+    const { hash, salt } = auth.hashPassword(password);
     fields.password_hash = hash;
     fields.password_salt = salt;
   }

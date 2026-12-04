@@ -22,33 +22,6 @@ function buildHeaders(extra = {}) {
   return headers;
 }
 
-function mapHttpFailure(company, res, data) {
-  if (res.status === 401 || res.status === 403) {
-    return {
-      ok: false,
-      errorCode: 'INTERNAL_AUTH_FAILED',
-      error:
-        (data && data.error) ||
-        `Autenticación interna rechazada por el entorno ${company} (HTTP ${res.status}).`,
-    };
-  }
-  if (!data || typeof data !== 'object') {
-    return {
-      ok: false,
-      errorCode: 'SUPERFLEX_UNREACHABLE',
-      error: `Respuesta inválida del entorno ${company} (HTTP ${res.status}).`,
-    };
-  }
-  if (!res.ok && !data.errorCode) {
-    return {
-      ok: false,
-      errorCode: 'SUPERFLEX_WORKER_ERROR',
-      error: data.error || `Error del entorno ${company} (HTTP ${res.status}).`,
-    };
-  }
-  return data;
-}
-
 /**
  * Solicita al contenedor de la empresa correspondiente ejecutar una asignación
  * de papelería para el documento indicado.
@@ -72,7 +45,6 @@ async function assignPapeleria(company, { document, requestId = null, messageId 
     });
 
     const data = await res.json().catch(() => null);
-    if (!res.ok) return mapHttpFailure(company, res, data);
     if (!data || typeof data !== 'object') {
       return {
         ok: false,
@@ -87,13 +59,6 @@ async function assignPapeleria(company, { document, requestId = null, messageId 
       requestId,
       error: err.message,
     });
-    if (err && (err.name === 'TimeoutError' || /aborted due to timeout/i.test(String(err.message)))) {
-      return {
-        ok: false,
-        errorCode: 'SUPERFLEX_TIMEOUT',
-        error: `Tiempo de espera agotado al comunicarse con el entorno de ${company}. Verifique en SuperFlex si la asignación se aplicó antes de reintentar.`,
-      };
-    }
     return {
       ok: false,
       errorCode: 'SUPERFLEX_UNREACHABLE',
@@ -125,7 +90,6 @@ async function resetPassword(company, { document, requestId = null, messageId = 
     });
 
     const data = await res.json().catch(() => null);
-    if (!res.ok) return mapHttpFailure(company, res, data);
     if (!data || typeof data !== 'object') {
       return {
         ok: false,
@@ -140,13 +104,6 @@ async function resetPassword(company, { document, requestId = null, messageId = 
       requestId,
       error: err.message,
     });
-    if (err && (err.name === 'TimeoutError' || /aborted due to timeout/i.test(String(err.message)))) {
-      return {
-        ok: false,
-        errorCode: 'SUPERFLEX_TIMEOUT',
-        error: `Tiempo de espera agotado al comunicarse con el entorno de ${company}. Verifique en SuperFlex antes de reintentar.`,
-      };
-    }
     return {
       ok: false,
       errorCode: 'SUPERFLEX_UNREACHABLE',

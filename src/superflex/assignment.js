@@ -8,10 +8,23 @@ const session = require('./session');
 const trayClient = require('./trayClient');
 const errors = require('./errors');
 const inventoryCalculator = require('./inventoryCalculator');
-const { normText } = require('./domHelpers');
 
 function parseAvailableQuantity(raw) {
-  return inventoryCalculator.parseQuantity(raw);
+  const s = String(raw === undefined || raw === null ? '' : raw).trim();
+  if (!s) return null;
+  const cleaned = s.replace(/\s+/g, '');
+
+  // Formato con separador de miles (ej: 1.500 o 1,500)
+  if (/^\d{1,3}([.,]\d{3})+$/.test(cleaned)) {
+    const n = Number(cleaned.replace(/[.,]/g, ''));
+    return Number.isFinite(n) ? n : null;
+  }
+
+  // Número entero o decimal (coma o punto)
+  const normalized = cleaned.replace(',', '.');
+  if (!/^\d+(\.\d+)?$/.test(normalized)) return null;
+  const n = Number(normalized);
+  return Number.isFinite(n) ? n : null;
 }
 
 function hasSufficientPaperQuantity(raw, minQuantity = 5, unitOfMeasure = null) {
@@ -71,9 +84,15 @@ function determineAssignmentConfig(unitOfMeasure, targetQuantity = 5) {
   };
 }
 
-/**
- * Verifica si una cadena corresponde a un texto visible.
- */
+function normText(s) {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
 async function isTextVisible(page, text) {
   const target = normText(text);
   return page.evaluate((t) => {
@@ -479,12 +498,11 @@ async function readPageMessages(page) {
         .filter(Boolean);
 
       const bodyText = document.body ? document.body.innerText : '';
-      const toastLower = toastTexts.join('\n').toLowerCase();
-      const lower = (bodyText + '\n' + toastLower).toLowerCase();
+      const lower = (bodyText + '\n' + toastTexts.join('\n')).toLowerCase();
       const hasSuccess =
         successAlerts.length > 0 ||
         (msgCfg.successIndicators || []).some((ind) =>
-          toastLower.includes(ind.toLowerCase())
+          lower.includes(ind.toLowerCase())
         );
       const matchedNotFound = (msgCfg.notFoundIndicators || []).find((ind) =>
         lower.includes(ind.toLowerCase())
@@ -611,50 +629,23 @@ async function readAndSelectFirstAvailablePaper(page, minQuantity = 5) {
 
   if (!res.found) return res;
 
-  const allRecords = res.allRecords || [res.record].filter(Boolean);
-  let selectedIdx = -1;
-  let firstValidUnitRec = null;
-  let firstValidQtyCheck = null;
-  for (let i = 0; i < allRecords.length; i += 1) {
-    const rec = allRecords[i];
-    const unitCfg = determineAssignmentConfig(rec.unitDetected, minQuantity);
-    const qtyCheck = hasSufficientPaperQuantity(
-      rec.availableQuantity,
-      minQuantity,
-      rec.unitDetected
-    );
-    if (unitCfg.ok && !firstValidUnitRec) {
-      firstValidUnitRec = rec;
-      firstValidQtyCheck = qtyCheck;
-    }
-    if (unitCfg.ok && qtyCheck.ok) {
-      selectedIdx = i;
-      break;
-    }
-  }
-
-  if (selectedIdx === -1) {
-    if (firstValidUnitRec) {
-      return {
-        found: true,
-        insufficientQuantity: true,
-        parsedQuantity: firstValidQtyCheck.quantity,
-        record: firstValidUnitRec,
-        allRecords,
-      };
-    }
+  const qtyCheck = hasSufficientPaperQuantity(
+    res.record.availableQuantity,
+    minQuantity,
+    res.record.unitDetected
+  );
+  if (!qtyCheck.ok) {
     return {
       found: true,
-      rowCount: res.rowCount,
-      record: allRecords[0],
-      allRecords,
+      insufficientQuantity: true,
+      parsedQuantity: qtyCheck.quantity,
+      record: res.record,
+      allRecords: res.allRecords || [],
     };
   }
 
-  const chosenRecord = allRecords[selectedIdx];
-
-  // Seleccionar el registro válido encontrado (PrimeNG p-tableradiobutton o fila HTML)
-  await page.evaluate((tableSels, emptyIndicators, rowIdx) => {
+  // Seleccionar el primer registro completo (PrimeNG p-tableradiobutton o fila HTML)
+  await page.evaluate((tableSels, emptyIndicators) => {
     const normalize = (v) =>
       String(v || '')
         .normalize('NFD')
@@ -685,28 +676,23 @@ async function readAndSelectFirstAvailablePaper(page, minQuantity = 5) {
           }
           return tr.querySelectorAll('td').length > 0;
         });
-        if (rows.length > rowIdx) {
-          const targetRow = rows[rowIdx];
-          const radioOrCheck = targetRow.querySelector(
+        if (rows.length > 0) {
+          const firstRow = rows[0];
+          const radioOrCheck = firstRow.querySelector(
             '.p-radiobutton-box, .p-checkbox-box, input[type="radio"], input[type="checkbox"]'
           );
           if (radioOrCheck) {
             radioOrCheck.click();
           } else {
-            targetRow.click();
+            firstRow.click();
           }
           return;
         }
       }
     }
-  }, selectors.FORM.availableTableSelectors, selectors.MESSAGES.emptyTableIndicators, selectedIdx);
+  }, selectors.FORM.availableTableSelectors, selectors.MESSAGES.emptyTableIndicators);
 
-  return {
-    ...res,
-    selectedIndex: selectedIdx,
-    record: chosenRecord,
-    allRecords,
-  };
+  return res;
 }
 
 async function fillQuantity(page, quantity) {
@@ -1338,41 +1324,31 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
     ];
     let saveApiError = null;
     let saveApiSuccess = false;
-    const pendingSavePromises = new Set();
-    const onSaveResponse = (res) => {
-      const p = (async () => {
-        try {
-          const u = res.url();
-          if (!u.includes('/mt-api/')) return;
-          if (ignoredSaveEndpoints.some((frag) => u.includes(frag))) return;
-          const method = res.request().method();
-          if (
-            (method === 'POST' || method === 'PUT' || method === 'PATCH') &&
-            res.status() >= 200 &&
-            res.status() < 300 &&
-            /papeleria|asignar|asignacion/i.test(u)
-          ) {
-            saveApiSuccess = true;
-            logger.info('Respuesta exitosa de guardado en SuperFlex', {
-              requestId,
-              company,
-              status: res.status(),
-              url: u,
-            });
-            return;
-          }
-          if (res.status() >= 400 && !saveApiSuccess) {
-            const data = await res.json().catch(() => null);
-            if (data && (data.mensaje || data.message || data.msj) && !saveApiError) {
-              saveApiError = String(data.mensaje || data.message || data.msj).trim();
-            }
-          }
-        } catch {
-          // ignorar errores leyendo respuesta de guardado
+    const onSaveResponse = async (res) => {
+      try {
+        const u = res.url();
+        if (!u.includes('/mt-api/')) return;
+        if (ignoredSaveEndpoints.some((frag) => u.includes(frag))) return;
+        const method = res.request().method();
+        if ((method === 'POST' || method === 'PUT') && res.status() >= 200 && res.status() < 300 && u.includes('papeleria')) {
+          saveApiSuccess = true;
+          logger.info('Respuesta exitosa de guardado en SuperFlex', {
+            requestId,
+            company,
+            status: res.status(),
+            url: u,
+          });
+          return;
         }
-      })();
-      pendingSavePromises.add(p);
-      p.finally(() => pendingSavePromises.delete(p));
+        if (res.status() >= 400 && !saveApiSuccess) {
+          const data = await res.json().catch(() => null);
+          if (data && data.mensaje && !saveApiError) {
+            saveApiError = String(data.mensaje).trim();
+          }
+        }
+      } catch {
+        // ignorar errores leyendo respuesta de guardado
+      }
     };
 
     page.on('response', onSaveResponse);
@@ -1388,17 +1364,20 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
 
       await page
         .waitForFunction(
-          (wasOnCreate) => {
+          (successInds, wasOnCreate) => {
             if (wasOnCreate && !/\/crear-datos/i.test(window.location.href)) return true;
+            const txt = (document.body ? document.body.innerText : '').toLowerCase();
             const hasSuccessToast = !!document.querySelector(
               '.p-toast-message-success, .p-message-success, .alert-success'
             );
             const hasErrToast = !!document.querySelector(
               '.p-toast-message-error, .p-toast-message-warn, .p-message-error, .ui-messages-error'
             );
-            return hasSuccessToast || hasErrToast;
+            if (hasSuccessToast || hasErrToast) return true;
+            return (successInds || []).some((i) => txt.includes(i.toLowerCase()));
           },
           { timeout: 10000 },
+          selectors.MESSAGES.successIndicators,
           startedOnCreate
         )
         .catch(() => {});
@@ -1407,13 +1386,12 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
       await brw.settle(page, 5000);
     } finally {
       page.off('response', onSaveResponse);
-      await Promise.allSettled(Array.from(pendingSavePromises));
     }
 
     const saveMsgs = await readPageMessages(page);
     const leftCreatePage = startedOnCreate && !/\/crear-datos/i.test(page.url() || '');
     const saveConfirmed =
-      (saveApiSuccess && !saveApiError) ||
+      (saveApiSuccess && (leftCreatePage || saveMsgs.hasSuccess)) ||
       (leftCreatePage && !saveApiError) ||
       saveMsgs.hasSuccess;
 

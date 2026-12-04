@@ -6,7 +6,6 @@ const logger = require('../logger').child('superflex.passwordReset');
 const browser = require('./browser');
 const trayClient = require('./trayClient');
 const errors = require('./errors');
-const { normText, getOrigin, firstVisibleSelector } = require('./domHelpers');
 
 let lastSecuritySessionActive = false;
 
@@ -14,8 +13,36 @@ function resetSecuritySessionState() {
   lastSecuritySessionActive = false;
 }
 
-if (typeof browser.onBrowserReset === 'function') {
-  browser.onBrowserReset(resetSecuritySessionState);
+function normText(s) {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function getOrigin(urlStr) {
+  try {
+    return new URL(urlStr).origin;
+  } catch (_) {
+    return String(urlStr || '').split('/').slice(0, 3).join('/');
+  }
+}
+
+async function firstVisibleSelector(page, candidateList) {
+  return page.evaluate((candidates) => {
+    for (const sel of candidates || []) {
+      const els = document.querySelectorAll(sel);
+      for (const el of els) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0 && !el.disabled) {
+          return sel;
+        }
+      }
+    }
+    return null;
+  }, candidateList);
 }
 
 async function dismissToasts(page) {
@@ -781,56 +808,50 @@ async function triggerAndConfirmReset(page, cleanDoc, { requestId, company }) {
   let resetApiOk = false;
   let resetApiMessage = null;
   let resetApiError = null;
-  const pendingResetPromises = new Set();
 
-  const onResetResponse = (res) => {
-    const p = (async () => {
-      try {
-        const u = res.url();
-        if (!u.includes('/mt-api/')) return;
-        if (ignoredEndpoints.some((frag) => u.includes(frag))) return;
-        const method = String(res.request().method() || '').toUpperCase();
-        const isMutating = method === 'POST' || method === 'PUT' || method === 'PATCH';
-        const data = await res.json().catch(() => null);
-        const apiMsg =
-          data && (data.mensaje || data.message || data.msj)
-            ? String(data.mensaje || data.message || data.msj).trim()
-            : null;
+  const onResetResponse = async (res) => {
+    try {
+      const u = res.url();
+      if (!u.includes('/mt-api/')) return;
+      if (ignoredEndpoints.some((frag) => u.includes(frag))) return;
+      const method = res.request().method();
+      const data = await res.json().catch(() => null);
+      const apiMsg =
+        data && (data.mensaje || data.message || data.msj)
+          ? String(data.mensaje || data.message || data.msj).trim()
+          : null;
 
-        if (res.status() >= 400) {
-          if (!resetApiOk && apiMsg && !resetApiError) {
-            resetApiError = apiMsg;
-          }
-          logger.warn('Respuesta de error al restablecer contraseña', {
-            requestId,
-            company,
-            document: cleanDoc,
-            status: res.status(),
-            url: u,
-            message: apiMsg,
-          });
-          return;
+      if (res.status() >= 400) {
+        if (!resetApiOk && apiMsg && !resetApiError) {
+          resetApiError = apiMsg;
         }
-
-        if (isMutating && res.status() >= 200 && res.status() < 300 && /restablec|clave|contrasena|password|usuario|security/i.test(u)) {
-          logger.info('Respuesta HTTP exitosa al restablecer contraseña', {
-            requestId,
-            company,
-            document: cleanDoc,
-            method,
-            status: res.status(),
-            url: u,
-            message: apiMsg,
-          });
-          resetApiOk = true;
-          if (apiMsg) resetApiMessage = apiMsg;
-        }
-      } catch {
-        // ignorar errores leyendo respuesta
+        logger.warn('Respuesta de error al restablecer contraseña', {
+          requestId,
+          company,
+          document: cleanDoc,
+          status: res.status(),
+          url: u,
+          message: apiMsg,
+        });
+        return;
       }
-    })();
-    pendingResetPromises.add(p);
-    p.finally(() => pendingResetPromises.delete(p));
+
+      if (res.status() >= 200 && res.status() < 300) {
+        logger.info('Respuesta HTTP exitosa al restablecer contraseña', {
+          requestId,
+          company,
+          document: cleanDoc,
+          method,
+          status: res.status(),
+          url: u,
+          message: apiMsg,
+        });
+        resetApiOk = true;
+        if (apiMsg) resetApiMessage = apiMsg;
+      }
+    } catch {
+      // ignorar errores leyendo respuesta
+    }
   };
 
   page.on('response', onResetResponse);
@@ -875,20 +896,27 @@ async function triggerAndConfirmReset(page, cleanDoc, { requestId, company }) {
 
     await page
       .waitForFunction(
-        (dialogSels) => {
-          const hasToast = !!document.querySelector(
-            '.p-toast-message-success, .p-toast-message-info, .p-toast-message-error, .p-toast-message-warn, .p-message-success, .p-message-error'
-          );
-          if (hasToast) return true;
+        (dialogSels, successInds) => {
           const dialogs = Array.from(document.querySelectorAll((dialogSels || []).join(',')));
           const anyDialogOpen = dialogs.some((d) => {
             const r = d.getBoundingClientRect();
             return r.width > 0 && r.height > 0;
           });
-          return !anyDialogOpen;
+          const hasToast = !!document.querySelector(
+            '.p-toast-message-success, .p-toast-message-info, .p-toast-message-error, .p-toast-message-warn, .p-message-success, .p-message-error'
+          );
+          if (hasToast) return true;
+          if (!anyDialogOpen) {
+            const bodyLower = (document.body ? document.body.innerText : '').toLowerCase();
+            if ((successInds || []).some((ind) => bodyLower.includes(ind.toLowerCase()))) {
+              return true;
+            }
+          }
+          return false;
         },
         { timeout: 12000 },
-        selectors.EDIT_USER.confirmDialogSelectors
+        selectors.EDIT_USER.confirmDialogSelectors,
+        selectors.MESSAGES.successIndicators
       )
       .catch(() => {});
 
@@ -897,7 +925,6 @@ async function triggerAndConfirmReset(page, cleanDoc, { requestId, company }) {
     await browser.settle(page, 5000);
   } finally {
     page.off('response', onResetResponse);
-    await Promise.allSettled(Array.from(pendingResetPromises));
   }
 
   const toastState = await page.evaluate(() => {
@@ -959,15 +986,16 @@ async function executePasswordReset({ document, requestId = null, deps = {} }) {
   const company = String(workerCfg.company || '').trim().toUpperCase();
   const companyFullName = selectors.COMPANY_NAMES[company];
 
+  if (!securityUrl || !workerCfg.user || !workerCfg.password || !companyFullName) {
+    throw new errors.SuperFlexNotConfiguredError(
+      'Falta configuración de SuperFlex Security (URL, empresa o credenciales).'
+    );
+  }
+
   let page = null;
   let mac = null;
 
   try {
-    if (!securityUrl || !workerCfg.user || !workerCfg.password || !companyFullName) {
-      throw new errors.SuperFlexNotConfiguredError(
-        'Falta configuración de SuperFlex Security (URL, empresa o credenciales).'
-      );
-    }
     const macInfo = await tray.getMacInfo();
     if (!macInfo.reachable || !macInfo.mac) {
       throw new errors.SuperFlexTrayUnavailableError(

@@ -178,9 +178,8 @@ function renderDashboard(auth) {
       if(el && d.recentErrors && d.recentErrors.length){
         el.innerHTML = d.recentErrors.slice(0,8).map(e=>{
           let metaText = '';
-          try{ if(e.meta) metaText = ' <span class="muted">'+esc(JSON.stringify(JSON.parse(e.meta)))+'</span>'; }catch(_){ metaText = e.meta ? ' <span class="muted">'+esc(e.meta)+'</span>' : ''; }
-          const comp = String(e.component||'').replace(/^whatsapp\./,'');
-          return \`<li><span class="badge-p">\${esc(e.level)}</span> <span class="muted">\${esc(comp)}</span> \${esc(e.message)}\${metaText}</li>\`;
+          try{ if(e.meta) metaText = ' <span class="muted">'+JSON.stringify(JSON.parse(e.meta))+'</span>'; }catch(_){ }
+          return \`<li><span class="badge-p">\${e.level}</span> <span class="muted">\${(e.component||'').replace(/^whatsapp\\./,'')}</span> \${e.message}\${metaText}</li>\`;
         }).join('');
       } else if(el) el.innerHTML = '<li class="muted">Sin errores recientes</li>';
 
@@ -193,9 +192,8 @@ function renderDashboard(auth) {
           const qrRes = await fetch('/api/qr');
           if(qrRes.ok){
             const qrData = await qrRes.json();
-            const qrUrl = qrData.qr && typeof qrData.qr.dataUrl === 'string' ? qrData.qr.dataUrl : '';
-            if(/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(qrUrl)){
-              container.innerHTML = '<img src="'+esc(qrUrl)+'" style="max-width:300px;border:2px solid #333;border-radius:8px;" alt="QR WhatsApp"><p class="muted" style="margin-top:8px;">Escanea con WhatsApp Web</p>';
+            if(qrData.qr && qrData.qr.dataUrl){
+              container.innerHTML = '<img src="'+qrData.qr.dataUrl+'" style="max-width:300px;border:2px solid #333;border-radius:8px;" alt="QR WhatsApp"><p class="muted" style="margin-top:8px;">Escanea con WhatsApp Web</p>';
             } else {
               container.innerHTML = '<p class="muted">Generando QR...</p>';
             }
@@ -291,18 +289,16 @@ function renderHistory(auth) {
 }
 
 function renderDetail(id, auth) {
-  const safeId = Number.parseInt(id, 10);
   const body = `
-  <h1>Detalle de operación #${esc(Number.isFinite(safeId) ? safeId : id)}</h1>
+  <h1>Detalle de operación #${esc(id)}</h1>
   <div class="section" id="detail"><p class="muted">cargando...</p></div>
   <div class="section"><h2>Logs</h2><div id="logs"><p class="muted">cargando...</p></div></div>
   <p><a href="/history">← Volver</a></p>
   <script>
-  const HISTORY_ID = ${JSON.stringify(Number.isFinite(safeId) ? safeId : String(id || '')).replace(/[<>&\/]/g, (c) => ({ '<': '\\u003c', '>': '\\u003e', '&': '\\u0026', '/': '\\u002f' }[c]))};
   function esc(v){ return String(v==null?'':v).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   (async()=>{
     try{
-      const r = await fetch('/api/history/' + encodeURIComponent(HISTORY_ID)); if(!r.ok) throw new Error(r.status);
+      const r = await fetch('/api/history/${esc(id)}'); if(!r.ok) throw new Error(r.status);
       const d = await r.json(); const t = d.transfer;
       document.getElementById('detail').innerHTML = \`
         <table><tr><td>ID</td><td>\${t.id}</td></tr>
@@ -376,14 +372,14 @@ function renderNumbers(auth) {
       const d = await r.json();
       NUMBERS = d.items || [];
       const tb = document.querySelector('#tbl-numbers tbody');
-      if(!NUMBERS.length){ tb.innerHTML = '<tr><td colspan="4" class="muted">Sin números registrados (ningún número está autorizado)</td></tr>'; return; }
+      if(!NUMBERS.length){ tb.innerHTML = '<tr><td colspan="4" class="muted">Sin números registrados (todos los números están permitidos)</td></tr>'; return; }
       tb.innerHTML = NUMBERS.map(n => \`<tr>
         <td>\${esc(n.phone_number)}</td>
         <td>\${esc(n.label||'-')}</td>
         <td>\${esc((n.created_at||'').replace('T',' '))}</td>
         <td><div class="row-actions">
-          <button class="btn small" data-action="edit" data-phone="\${esc(n.phone_number)}">Editar</button>
-          <button class="btn danger small" data-action="remove" data-phone="\${esc(n.phone_number)}">Eliminar</button>
+          <button class="btn small" onclick="openEdit('\${esc(n.phone_number)}')">Editar</button>
+          <button class="btn danger small" onclick="removeNumber('\${esc(n.phone_number)}')">Eliminar</button>
         </div></td>
       </tr>\`).join('');
     }catch(e){ document.querySelector('#tbl-numbers tbody').innerHTML = '<tr><td colspan="4">Error: '+esc(e.message)+'</td></tr>'; }
@@ -465,13 +461,6 @@ function renderNumbers(auth) {
     if(window.__editPhone === phone) closeEdit();
     loadNumbers();
   }
-  document.querySelector('#tbl-numbers tbody').addEventListener('click', (ev) => {
-    const btn = ev.target.closest('button[data-action][data-phone]');
-    if (!btn) return;
-    const phone = btn.getAttribute('data-phone');
-    if (btn.getAttribute('data-action') === 'edit') openEdit(phone);
-    else if (btn.getAttribute('data-action') === 'remove') removeNumber(phone);
-  });
   loadNumbers();
   </script>`;
   return layout('Números autorizados', body, 'numbers', auth);

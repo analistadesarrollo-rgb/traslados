@@ -1,16 +1,21 @@
-# Bot Operativo (WhatsApp Automation Bot)
+# WhatsApp Transfer Bot
 
-Sistema integral de automatización operativa por **WhatsApp** con tres flujos principales y panel administrativo web:
+Sistema de automatización de **traslados de colocadores entre sucursales** mediante comandos enviados por **WhatsApp**.
 
-1. **Traslados de colocadores (BusinessNET):**
-   - Parsea y valida mensajes `TRASLADO` (con documento y sucursal destino).
-   - Registra y encola de forma atómica e idempotente (lock por documento en SQLite).
-   - En BusinessNET verifica que exista exactamente **1** turno activo, edita su sucursal destino y re-verifica tras recargar (error `CONSISTENCY` ante cualquier discrepancia).
-2. **Asignación de papelería (SuperFlex Admin):**
-   - Comandos `Asignar papelería` enrutados por empresa (`SERVIRED` o `MULTIRED`) hacia contenedores aislados con MAC fija (`superflex-tray-icon.jar`).
-   - Verifica inventario (`ROLLO` / `CAJA`), ejecuta asignación y dispara alertas secuenciales por inventario bajo (<= 20 rollos) o agotado.
-3. **Restablecimiento de contraseñas (SuperFlex Security):**
-   - Comandos `Restablecer contraseña` ejecutados en pestaña independiente sobre `sf-admin-web-security`.
+Cuando un usuario envía un mensaje como:
+
+```
+TRASLADO 1234567890 SUCURSAL SUR
+```
+
+el bot:
+1. Parsea y valida el comando.
+2. Registra la solicitud de forma idempotente (evita duplicados por `message_id`).
+3. Encola el trabajo con bloqueo por documento (impide traslados concurrentes del mismo colocador).
+4. Abre una sesión automatizada (Puppeteer/Chrome) contra el **sistema web real** de horarios/personas.
+5. Cierra el **turno activo** actual, verifica que quedó cerrado (0 turnos activos).
+6. Crea un **nuevo turno** en la sucursal destino, verifica que quedó exactamente 1 turno activo.
+7. Persiste una auditoría completa y **responde al usuario por WhatsApp** con el resultado.
 
 ---
 

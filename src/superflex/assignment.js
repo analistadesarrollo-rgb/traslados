@@ -504,8 +504,8 @@ async function readPageMessages(page) {
   );
 }
 
-async function readAndSelectFirstAvailablePaper(page, minQuantity = 5) {
-  const res = await page.evaluate(
+async function readAvailablePaperTableOnly(page) {
+  return page.evaluate(
     (tableSels, emptyIndicators, availableTitle) => {
       const normalize = (v) =>
         String(v || '')
@@ -608,6 +608,10 @@ async function readAndSelectFirstAvailablePaper(page, minQuantity = 5) {
     selectors.MESSAGES.emptyTableIndicators,
     selectors.FORM.availableSectionTitle
   );
+}
+
+async function readAndSelectFirstAvailablePaper(page, minQuantity = 5) {
+  const res = await readAvailablePaperTableOnly(page);
 
   if (!res.found) return res;
 
@@ -1530,9 +1534,200 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
   }
 }
 
+/**
+ * Consulta en modo solo lectura el inventario disponible en SuperFlex para la empresa del worker.
+ * No ingresa documento Destino, no selecciona fila ni guarda cambios.
+ */
+async function checkAvailableInventory({ deps = {} } = {}) {
+  const workerCfg = deps.workerCfg || config.superflex.worker;
+  const url = deps.url || config.superflex.url;
+  const tray = deps.trayClient || trayClient;
+  const brw = deps.browser || browser;
+  const sess = deps.session || session;
+  const company = workerCfg.company || 'SUPERFLEX';
+
+  let mac = null;
+  let page = null;
+
+  try {
+    validateWorkerConfig(workerCfg, url);
+
+    const macInfo = await tray.getMacInfo();
+    if (!macInfo.reachable || !macInfo.mac) {
+      throw new errors.SuperFlexTrayUnavailableError(
+        `No fue posible obtener la dirección MAC desde superflex-tray-icon.jar (${macInfo.error || 'sin respuesta'}).`
+      );
+    }
+    mac = macInfo.mac;
+
+    page = await brw.getPage();
+    const loginRes = await sess.ensureLoggedIn(page, {
+      url,
+      user: workerCfg.user,
+      password: workerCfg.password,
+      timeoutMs: workerCfg.timeoutMs,
+    });
+    if (!loginRes.ok) {
+      throw new errors.SuperFlexLoginFailedError(loginRes.error);
+    }
+
+    try {
+      await navigateMenuPath(page);
+      await waitForCreateButton(page);
+    } catch (navErr) {
+      if (await sess.isLoginPage(page)) {
+        const retry = await sess.ensureLoggedIn(page, {
+          url,
+          user: workerCfg.user,
+          password: workerCfg.password,
+          timeoutMs: workerCfg.timeoutMs,
+        });
+        if (!retry.ok) {
+          throw new errors.SuperFlexSessionExpiredError(retry.error);
+        }
+        await navigateMenuPath(page);
+        await waitForCreateButton(page);
+      } else {
+        throw navErr;
+      }
+    }
+
+    const createClicked = await clickByTextOrSelectors(
+      page,
+      selectors.MENU.createButtonSelectors,
+      selectors.MENU.createButtonText
+    );
+    if (!createClicked) {
+      throw new errors.SuperFlexError(
+        'CREATE_BUTTON_NOT_FOUND',
+        'No se encontró el botón Crear en 5-asignar Papelería.'
+      );
+    }
+    await brw.waitMs(1200);
+    await dismissToasts(page);
+    await waitForSpinnerGone(page, 6000);
+
+    let apiPaperRecords = null;
+    const onPaperListResponse = async (res) => {
+      try {
+        if (!res.url().includes('consultar-papeleria') || res.status() >= 400) return;
+        const data = await res.json().catch(() => null);
+        if (data && Array.isArray(data.listado)) {
+          apiPaperRecords = data.listado.map((item) => ({
+            tipoPapeleria: (item.tipoPapeleria && item.tipoPapeleria.nombre) || '',
+            unitDetected: (item.unidadMedida && item.unidadMedida.nombre) || '',
+            availableQuantity: item.cantidad,
+            serieAlf: item.serieAlfanumerica || '',
+            numeroInicial: item.serieNumericaInicial || '',
+            numeroFinal: item.serieNumericaFinal || '',
+          }));
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+    if (typeof page.on === 'function') {
+      page.on('response', onPaperListResponse);
+    }
+
+    let tableRes;
+    try {
+      const movRes = await selectNativeOrPrimeDropdown(
+        page,
+        selectors.FORM.movementTypeSelectors,
+        selectors.FORM.movementTypeValue,
+        ['Seleccione el tipo de movimiento', 'OFICINA - USUARIO']
+      );
+      if (!movRes.ok) {
+        throw new errors.SuperFlexError(
+          'MOVEMENT_TYPE_ERROR',
+          `No se pudo seleccionar Tipo movimientos "${selectors.FORM.movementTypeValue}".`
+        );
+      }
+      await page
+        .waitForFunction(
+          () => {
+            const inp = document.querySelector('input[placeholder*="Origen"]');
+            if (!inp) return true;
+            return !!inp.value && inp.value.trim().length > 0;
+          },
+          { timeout: 8000 }
+        )
+        .catch(() => {});
+      await waitForSpinnerGone(page, 8000);
+      await brw.waitMs(1500);
+      tableRes = await readAvailablePaperTableOnly(page);
+    } finally {
+      if (typeof page.off === 'function') {
+        page.off('response', onPaperListResponse);
+      }
+    }
+
+    let records = null;
+    if (Array.isArray(apiPaperRecords)) {
+      records = apiPaperRecords;
+    } else if (tableRes && (tableRes.found || tableRes.reason === 'empty')) {
+      records = tableRes.allRecords || [];
+    }
+
+    if (records === null) {
+      return {
+        ok: false,
+        company,
+        mac,
+        errorCode: 'INVENTORY_NOT_CONFIRMED',
+        error: 'No se pudo confirmar la tabla de papelería disponible.',
+        inventory: { confirmed: false, availableRolls: null, rowCount: 0 },
+      };
+    }
+
+    const summary = inventoryCalculator.summarizeInventory(records);
+    logger.info('Consulta periódica de inventario SuperFlex completada', {
+      company,
+      mac,
+      availableRolls: summary.totalRolls,
+      rowCount: summary.rowCount,
+    });
+
+    return {
+      ok: true,
+      company,
+      mac,
+      inventory: {
+        confirmed: true,
+        availableRolls: summary.totalRolls,
+        rowCount: summary.rowCount,
+      },
+    };
+  } catch (err) {
+    const msg = String((err && err.message) || err);
+    if (
+      /protocolTimeout|Runtime\.callFunctionOn|timed out|Target closed|Session closed|Execution context|detached/i.test(
+        msg
+      )
+    ) {
+      logger.warn('Reiniciando navegador SuperFlex tras error en consulta de inventario', {
+        company,
+        error: msg,
+      });
+      await brw.closeBrowser().catch(() => {});
+      sess.resetSessionState();
+    }
+    return {
+      ok: false,
+      company,
+      mac,
+      errorCode: err.code || 'INVENTORY_CHECK_FAILED',
+      error: msg,
+      inventory: { confirmed: false, availableRolls: null, rowCount: 0 },
+    };
+  }
+}
+
 module.exports = {
   parseAvailableQuantity,
   hasSufficientPaperQuantity,
   determineAssignmentConfig,
   executeAssignment,
+  checkAvailableInventory,
 };

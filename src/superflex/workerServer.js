@@ -8,7 +8,7 @@ const logger = require('../logger').child('superflex.worker');
 const trayClient = require('./trayClient');
 const session = require('./session');
 const browser = require('./browser');
-const { executeAssignment } = require('./assignment');
+const { executeAssignment, checkAvailableInventory } = require('./assignment');
 const { executePasswordReset } = require('./passwordReset');
 
 /**
@@ -40,6 +40,7 @@ function createWorkerApp(opts = {}) {
       : config.superflex.internalToken;
   const tray = opts.trayClient || trayClient;
   const executor = opts.executor || executeAssignment;
+  const inventoryChecker = opts.inventoryChecker || checkAvailableInventory;
   const passwordResetExecutor = opts.passwordResetExecutor || executePasswordReset;
   const sess = opts.session || session;
   const mutex = new Mutex();
@@ -152,6 +153,27 @@ function createWorkerApp(opts = {}) {
         company: company || null,
         trayReachable: false,
         error: err.message,
+      });
+    }
+  });
+
+  app.get('/inventory', requireInternalToken, async (req, res) => {
+    try {
+      const result = await executeGuarded('inventory', {}, () =>
+        inventoryChecker({})
+      );
+      return res.json(result);
+    } catch (err) {
+      logger.error('Error ejecutando /inventory en worker SuperFlex', {
+        company,
+        error: err.message,
+      });
+      return res.status(err.code === 'SUPERFLEX_TIMEOUT' ? 504 : 500).json({
+        ok: false,
+        company,
+        errorCode: err.code || 'UNEXPECTED',
+        error: err.message,
+        inventory: { confirmed: false, availableRolls: null, rowCount: 0 },
       });
     }
   });

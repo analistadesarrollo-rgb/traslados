@@ -232,10 +232,67 @@ async function getAllCompaniesStatus() {
   };
 }
 
+async function checkInventory(company) {
+  const key = String(company || '').toUpperCase();
+  const baseUrl = getWorkerUrl(key);
+  if (!baseUrl) {
+    return {
+      ok: false,
+      company: key,
+      errorCode: 'COMPANY_NOT_CONFIGURED',
+      error: `No hay URL configurada para la empresa ${key}.`,
+      inventory: { confirmed: false, availableRolls: null, rowCount: 0 },
+    };
+  }
+
+  try {
+    const res = await fetch(`${baseUrl}/inventory`, {
+      method: 'GET',
+      headers: buildHeaders(),
+      signal: AbortSignal.timeout(config.superflex.requestTimeoutMs),
+    });
+
+    const data = await res.json().catch(() => null);
+    if (!res.ok) return mapHttpFailure(key, res, data);
+    if (!data || typeof data !== 'object') {
+      return {
+        ok: false,
+        company: key,
+        errorCode: 'SUPERFLEX_UNREACHABLE',
+        error: `Respuesta inválida del entorno ${key} (HTTP ${res.status}).`,
+        inventory: { confirmed: false, availableRolls: null, rowCount: 0 },
+      };
+    }
+    return data;
+  } catch (err) {
+    logger.error('Error consultando inventario en entorno SuperFlex', {
+      company: key,
+      error: err.message,
+    });
+    if (err && (err.name === 'TimeoutError' || /aborted due to timeout/i.test(String(err.message)))) {
+      return {
+        ok: false,
+        company: key,
+        errorCode: 'SUPERFLEX_TIMEOUT',
+        error: `Tiempo de espera agotado consultando inventario de ${key}.`,
+        inventory: { confirmed: false, availableRolls: null, rowCount: 0 },
+      };
+    }
+    return {
+      ok: false,
+      company: key,
+      errorCode: 'SUPERFLEX_UNREACHABLE',
+      error: `No fue posible comunicarse con el entorno de ${key}: ${err.message}`,
+      inventory: { confirmed: false, availableRolls: null, rowCount: 0 },
+    };
+  }
+}
+
 module.exports = {
   getWorkerUrl,
   assignPapeleria,
   resetPassword,
+  checkInventory,
   getCompanyMacStatus,
   getAllCompaniesStatus,
 };

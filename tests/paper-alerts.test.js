@@ -12,6 +12,7 @@ const { getDb, closeDb } = require('../src/database');
 const repo = require('../src/database/repository');
 const inventoryCalculator = require('../src/superflex/inventoryCalculator');
 const paperAlertService = require('../src/services/paperAlertService');
+const paperInventoryMonitor = require('../src/services/paperInventoryMonitor');
 const papeleriaService = require('../src/services/papeleriaService');
 
 before(() => {
@@ -340,4 +341,83 @@ test('si fallan todos los envíos de alerta por WhatsApp, revierte low_alert_sen
   assert.ok(delivery2 && delivery2.sentCount > 0);
   const stateAfterOk = repo.getPaperAlertState('SERVIRED');
   assert.equal(stateAfterOk.low_alert_sent, 1);
+});
+
+test('paperInventoryMonitor dispara alerta oportuna al llegar a <= 20 rollos sin solicitud WhatsApp y suprime duplicados', async () => {
+  const sent = [];
+  const opts = { enabled: true, monitorEnabled: true, sendDelayMs: 0, retryDelayMs: 0, sleep: async () => {} };
+  let serviredRolls = 20;
+
+  const fakeClient = {
+    async checkInventory(company) {
+      return {
+        ok: true,
+        company,
+        inventory: { confirmed: true, availableRolls: company === 'SERVIRED' ? serviredRolls : 100, rowCount: 1 },
+      };
+    },
+  };
+
+  const r1 = await paperInventoryMonitor.runCheckOnce({
+    companies: ['SERVIRED', 'MULTIRED'],
+    isReady: () => true,
+    client: fakeClient,
+    sendToPhone: async (phone, text) => {
+      sent.push({ phone, text });
+    },
+    options: opts,
+  });
+
+  assert.equal(r1.skipped, false);
+  assert.equal(r1.results[0].alertAction, 'alert_queued');
+  assert.equal(sent.length, 3);
+  assert.match(sent[0].text, /20 rollos disponibles/);
+
+  // Siguiente ciclo con 15 rollos no duplica
+  serviredRolls = 15;
+  const r2 = await paperInventoryMonitor.runCheckOnce({
+    companies: ['SERVIRED'],
+    isReady: () => true,
+    client: fakeClient,
+    sendToPhone: async (phone, text) => {
+      sent.push({ phone, text });
+    },
+    options: opts,
+  });
+  assert.equal(r2.results[0].alertAction, 'duplicate_suppressed');
+  assert.equal(sent.length, 3);
+});
+
+test('paperInventoryMonitor ignora fallos parciales (ok:false) y omite si WhatsApp no está listo', async () => {
+  const skipped = await paperInventoryMonitor.runCheckOnce({
+    isReady: () => false,
+    options: { enabled: true, monitorEnabled: true },
+  });
+  assert.equal(skipped.skipped, true);
+  assert.equal(skipped.reason, 'whatsapp_not_ready');
+
+  const sent = [];
+  const res = await paperInventoryMonitor.runCheckOnce({
+    companies: ['SERVIRED', 'MULTIRED'],
+    isReady: () => true,
+    client: {
+      async checkInventory(company) {
+        if (company === 'SERVIRED') {
+          return { ok: false, errorCode: 'SUPERFLEX_TIMEOUT', inventory: { confirmed: false, availableRolls: null, rowCount: 0 } };
+        }
+        return { ok: true, company, inventory: { confirmed: true, availableRolls: 18, rowCount: 1 } };
+      },
+    },
+    sendToPhone: async (phone, text) => {
+      sent.push({ phone, text });
+    },
+    options: { enabled: true, monitorEnabled: true, sendDelayMs: 0, retryDelayMs: 0, sleep: async () => {} },
+  });
+
+  assert.equal(res.results[0].ok, false);
+  assert.equal(res.results[1].ok, true);
+  assert.equal(res.results[1].alertAction, 'alert_queued');
+  assert.equal(sent.length, 3);
+  assert.match(sent[0].text, /MULTIRED/);
+  assert.match(sent[0].text, /18 rollos disponibles/);
 });

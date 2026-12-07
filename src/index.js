@@ -13,6 +13,7 @@ const whatsapp = require('./whatsapp/client');
 const handlers = require('./whatsapp/handlers');
 const { startWorker } = require('./queue/worker');
 const scheduler = require('./scheduler');
+const paperInventoryMonitor = require('./services/paperInventoryMonitor');
 const superflexMutex = require('./services/superflexMutex');
 const automationBrowser = require('./automation/browser');
 
@@ -119,6 +120,25 @@ async function main() {
     global.__workerRunning = true;
     // El planificador encola los traslados programados; el worker los ejecuta.
     scheduler.start();
+
+    if (modes.whatsapp) {
+      paperInventoryMonitor.start({
+        isReady: () => Boolean(global.__waState && global.__waState.connected),
+        sendToPhone: async (targetPhone, alertText) => {
+          const cli = whatsapp.getCurrentClient() || waClient;
+          if (!cli) throw new Error('Cliente WhatsApp no inicializado');
+          const digits = String(targetPhone || '').replace(/[^0-9]/g, '');
+          let targetChatId = `${digits}@c.us`;
+          if (typeof cli.getNumberId === 'function') {
+            const numberId = await cli.getNumberId(digits).catch(() => null);
+            if (numberId && numberId._serialized) {
+              targetChatId = numberId._serialized;
+            }
+          }
+          await cli.sendMessage(targetChatId, alertText);
+        },
+      });
+    }
   }
 
   logger.info('Transfer Bot arrancado correctamente');
@@ -137,6 +157,7 @@ async function main() {
 
     try {
       scheduler.stop();
+      paperInventoryMonitor.stop();
       if (worker) await worker.stop(10000);
       await superflexMutex.waitForIdle(10000);
 

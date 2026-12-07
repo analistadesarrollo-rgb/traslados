@@ -114,6 +114,9 @@ const config = {
     trayHttps: boolEnv('SUPERFLEX_TRAY_HTTPS', false),
     paperAlerts: {
       enabled: boolEnv('PAPER_ALERTS_ENABLED', true),
+      monitorEnabled: boolEnv('PAPER_ALERT_MONITOR_ENABLED', true),
+      pollIntervalMs: intEnv('PAPER_ALERT_MONITOR_POLL_MS', intEnv('PAPER_ALERT_POLL_INTERVAL_MS', 30 * 60 * 1000)),
+      initialDelayMs: intEnv('PAPER_ALERT_INITIAL_DELAY_MS', 60 * 1000),
       recipients: strList('PAPER_ALERT_RECIPIENTS', [
         '3174420518',
         '3183663283',

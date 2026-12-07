@@ -207,11 +207,27 @@ test('workerServer expone /health, /mac y /assign protegido por token interno', 
       mac: '02:42:AC:19:01:01',
       paper: { unitDetected: 'ROLLO', quantityAssigned: 5 },
     }),
+    inventoryChecker: async () => ({
+      ok: true,
+      company: 'SERVIRED',
+      mac: '02:42:AC:19:01:01',
+      inventory: { confirmed: true, availableRolls: 20, rowCount: 1 },
+    }),
   });
 
   const rHealth = await dispatch(workerApp, 'GET', '/health');
   assert.equal(rHealth.status, 200);
   assert.equal(rHealth.body.company, 'SERVIRED');
+
+  const rInvNoTok = await dispatch(workerApp, 'GET', '/inventory');
+  assert.equal(rInvNoTok.status, 401);
+
+  const rInv = await dispatch(workerApp, 'GET', '/inventory', {
+    headers: { 'x-internal-token': 'tok-123' },
+  });
+  assert.equal(rInv.status, 200);
+  assert.equal(rInv.body.ok, true);
+  assert.equal(rInv.body.inventory.availableRolls, 20);
 
   const rMacNoTok = await dispatch(workerApp, 'GET', '/mac');
   assert.equal(rMacNoTok.status, 401);

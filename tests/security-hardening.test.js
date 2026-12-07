@@ -105,7 +105,7 @@ test('XSS escaping en vistas renderDashboard, renderDetail y renderNumbers', () 
   assert.doesNotMatch(dashHtml, /<script>alert\(1\)<\/script>/);
   assert.match(dashHtml, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
   assert.match(dashHtml, /esc\(e\.message\)/);
-  assert.match(dashHtml, /\^data:image\/png;base64,/);
+  assert.match(dashHtml, /\^data:image\\\/png;base64,/);
 
   const detailHtml = views.renderDetail('</script><script>alert(1)</script>', {
     username: 'admin',

@@ -2,8 +2,19 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const vm = require('node:vm');
 
-const { renderScheduleNew, renderSchedules, renderNumbers, renderDashboard, renderSuperflex } = require('../src/views');
+const {
+  renderLogin,
+  renderDashboard,
+  renderHistory,
+  renderDetail,
+  renderNumbers,
+  renderUsers,
+  renderSchedules,
+  renderScheduleNew,
+  renderSuperflex,
+} = require('../src/views');
 
 const admin = { username: 'admin', role: 'admin' };
 
@@ -49,4 +60,36 @@ test('renderDashboard y renderSuperflex muestran direcciones MAC e historial de 
   assert.match(sf, /id="tbl-pap"/);
   assert.match(sf, /\/api\/superflex\/macs/);
   assert.match(sf, /\/api\/papeleria/);
+});
+
+test('todos los scripts inline de las vistas tienen sintaxis JS válida y regex de QR correcto', () => {
+  const views = [
+    ['renderLogin', () => renderLogin()],
+    ['renderDashboard', () => renderDashboard(admin)],
+    ['renderHistory', () => renderHistory(admin)],
+    ['renderDetail', () => renderDetail(1, admin)],
+    ['renderNumbers', () => renderNumbers(admin)],
+    ['renderUsers', () => renderUsers(admin)],
+    ['renderSchedules', () => renderSchedules(admin)],
+    ['renderScheduleNew', () => renderScheduleNew(admin)],
+    ['renderSuperflex', () => renderSuperflex(admin)],
+  ];
+
+  for (const [name, renderFn] of views) {
+    const html = renderFn();
+    const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
+    scripts.forEach((code, idx) => {
+      assert.doesNotThrow(() => new vm.Script(code), `${name} script #${idx} tiene sintaxis inválida`);
+    });
+  }
+
+  const dashHtml = renderDashboard(admin);
+  assert.ok(
+    dashHtml.includes('/^data:image\\/png;base64,[A-Za-z0-9+/=]+$/.test(qrUrl)'),
+    'renderDashboard debe renderizar el regex de QR con slash escapado'
+  );
+  assert.ok(
+    dashHtml.includes('.replace(/^whatsapp\\./,\'\')'),
+    'renderDashboard debe renderizar el regex de whatsapp. con punto escapado'
+  );
 });

@@ -179,7 +179,7 @@ function renderDashboard(auth) {
         el.innerHTML = d.recentErrors.slice(0,8).map(e=>{
           let metaText = '';
           try{ if(e.meta) metaText = ' <span class="muted">'+esc(JSON.stringify(JSON.parse(e.meta)))+'</span>'; }catch(_){ metaText = e.meta ? ' <span class="muted">'+esc(e.meta)+'</span>' : ''; }
-          const comp = String(e.component||'').replace(/^whatsapp\./,'');
+          const comp = String(e.component||'').replace(/^whatsapp\\./,'');
           return \`<li><span class="badge-p">\${esc(e.level)}</span> <span class="muted">\${esc(comp)}</span> \${esc(e.message)}\${metaText}</li>\`;
         }).join('');
       } else if(el) el.innerHTML = '<li class="muted">Sin errores recientes</li>';
@@ -194,7 +194,7 @@ function renderDashboard(auth) {
           if(qrRes.ok){
             const qrData = await qrRes.json();
             const qrUrl = qrData.qr && typeof qrData.qr.dataUrl === 'string' ? qrData.qr.dataUrl : '';
-            if(/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(qrUrl)){
+            if(/^data:image\\/png;base64,[A-Za-z0-9+/=]+$/.test(qrUrl)){
               container.innerHTML = '<img src="'+esc(qrUrl)+'" style="max-width:300px;border:2px solid #333;border-radius:8px;" alt="QR WhatsApp"><p class="muted" style="margin-top:8px;">Escanea con WhatsApp Web</p>';
             } else {
               container.innerHTML = '<p class="muted">Generando QR...</p>';

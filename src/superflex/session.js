@@ -3,7 +3,8 @@
 const config = require('../config');
 const selectors = require('../config/superflexSelectors');
 const logger = require('../logger').child('superflex.session');
-const { waitMs, settle } = require('./browser');
+const { waitMs, settle, onBrowserReset } = require('./browser');
+const { getOrigin, firstVisibleSelector } = require('./domHelpers');
 
 /**
  * Administración de sesión persistente de SuperFlex por empresa.
@@ -22,19 +23,8 @@ function resetSessionState() {
   lastSessionActive = false;
 }
 
-async function firstVisibleSelector(page, candidateList) {
-  return page.evaluate((candidates) => {
-    for (const sel of candidates || []) {
-      const els = document.querySelectorAll(sel);
-      for (const el of els) {
-        const rect = el.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0 && !el.disabled) {
-          return sel;
-        }
-      }
-    }
-    return null;
-  }, candidateList);
+if (typeof onBrowserReset === 'function') {
+  onBrowserReset(resetSessionState);
 }
 
 async function isLoginPage(page) {
@@ -239,14 +229,6 @@ async function performLogin(page, { user, password, timeoutMs }) {
     ok: false,
     error: errMsg || 'SuperFlex rechazó las credenciales o no cargó el menú principal.',
   };
-}
-
-function getOrigin(urlStr) {
-  try {
-    return new URL(urlStr).origin;
-  } catch (_) {
-    return String(urlStr || '').split('/').slice(0, 3).join('/');
-  }
 }
 
 /**

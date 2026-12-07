@@ -17,6 +17,7 @@ const logger = require('../logger').child('scheduler');
  */
 
 let timer = null;
+let chainTimer = null;
 let running = false;
 
 function tick() {
@@ -60,6 +61,14 @@ function tick() {
       });
     }
 
+    if (timer && due.length >= config.scheduler.batchSize && !chainTimer) {
+      chainTimer = setTimeout(() => {
+        chainTimer = null;
+        tick();
+      }, 50);
+      if (typeof chainTimer.unref === 'function') chainTimer.unref();
+    }
+
     return { dispatched, synced };
   } finally {
     running = false;
@@ -77,12 +86,16 @@ function start() {
     batchSize: config.scheduler.batchSize,
     lateThresholdMs: config.scheduler.lateThresholdMs,
   });
-  tick();
   timer = setInterval(tick, config.scheduler.pollIntervalMs);
   if (typeof timer.unref === 'function') timer.unref();
+  tick();
 }
 
 function stop() {
+  if (chainTimer) {
+    clearTimeout(chainTimer);
+    chainTimer = null;
+  }
   if (timer) {
     clearInterval(timer);
     timer = null;

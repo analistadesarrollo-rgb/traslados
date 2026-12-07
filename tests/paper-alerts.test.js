@@ -300,3 +300,44 @@ test('Errores de conexión/sesión no disparan alertas ni afectan papeleriaServi
   assert.equal(alertsTriggered[1].company, 'MULTIRED');
   assert.equal(alertsTriggered[1].availableRolls, 0);
 });
+
+test('si fallan todos los envíos de alerta por WhatsApp, revierte low_alert_sent a 0 para reintentar', async () => {
+  const baseOpts = {
+    sendDelayMs: 0,
+    retryDelayMs: 0,
+    sleep: async () => {},
+  };
+
+  let shouldFail = true;
+  const sendToPhone = async () => {
+    if (shouldFail) {
+      throw new Error('WhatsApp desconectado temporalmente');
+    }
+  };
+
+  const first = await paperAlertService.evaluateAndNotify({
+    company: 'SERVIRED',
+    availableRolls: 15,
+    confirmed: true,
+    sendToPhone,
+    options: baseOpts,
+  });
+  assert.equal(first.action, 'alert_queued');
+  await first.deliveryPromise;
+  const stateAfterFail = repo.getPaperAlertState('SERVIRED');
+  assert.equal(stateAfterFail.low_alert_sent, 0);
+
+  shouldFail = false;
+  const second = await paperAlertService.evaluateAndNotify({
+    company: 'SERVIRED',
+    availableRolls: 14,
+    confirmed: true,
+    sendToPhone,
+    options: baseOpts,
+  });
+  assert.equal(second.action, 'alert_queued');
+  const delivery2 = await second.deliveryPromise;
+  assert.ok(delivery2 && delivery2.sentCount > 0);
+  const stateAfterOk = repo.getPaperAlertState('SERVIRED');
+  assert.equal(stateAfterOk.low_alert_sent, 1);
+});

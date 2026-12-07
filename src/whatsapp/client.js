@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { execSync } = require('node:child_process');
+const { execFileSync } = require('node:child_process');
 const qrcode = require('qrcode');
 const config = require('../config');
 const logger = require('../logger').child('whatsapp');
@@ -39,6 +39,9 @@ let intentosReconexion = 0;
 let messageHandler = null;
 let waState = null;
 let seIntentoRestaurar = false;
+let respaldando = false;
+let reconnectTimer = null;
+let stopping = false;
 
 const MAX_INTENTOS_RECONEXION = 6;
 const MAX_INTENTOS_INICIALIZACION = 6;
@@ -104,18 +107,29 @@ function limpiarLockfiles() {
  * usuario de WhatsApp) a un directorio `.bak` para poder restaurarlo si el
  * perfil principal se corrompe por un kill forzado o un inicio fallido.
  */
-function respaldarSesion() {
+const CACHE_DIR_RE = /[/\\](Cache|Code Cache|GPUCache|GrShaderCache|ShaderCache|Crashpad|BrowserMetrics|DawnCache|DawnGraphiteCache|DawnWebGPUCache)([/\\]|$)/i;
+
+async function respaldarSesion() {
+  if (respaldando || stopping) return;
+  respaldando = true;
   try {
     const dir = getProfileDir();
     const bak = getBackupDir();
+    const tmpBak = `${bak}.tmp`;
     if (!fs.existsSync(dir)) return;
-    if (fs.existsSync(bak)) {
-      fs.rmSync(bak, { recursive: true, force: true });
-    }
-    fs.cpSync(dir, bak, { recursive: true, force: true });
+    await fs.promises.rm(tmpBak, { recursive: true, force: true }).catch(() => {});
+    await fs.promises.cp(dir, tmpBak, {
+      recursive: true,
+      force: true,
+      filter: (src) => !CACHE_DIR_RE.test(src),
+    });
+    await fs.promises.rm(bak, { recursive: true, force: true }).catch(() => {});
+    await fs.promises.rename(tmpBak, bak);
     logger.info('Sesión de WhatsApp respaldada en disco');
   } catch (err) {
     logger.warn('Error al respaldar sesión de WhatsApp', { error: err.message });
+  } finally {
+    respaldando = false;
   }
 }
 
@@ -204,9 +218,18 @@ function limpiarEstadoArranque() {
   const profile = getProfileDir().replace(/\\/g, '/');
   try {
     if (process.platform === 'win32') {
-      const out = execSync(
-        `powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"Name='chrome.exe'\\" | Where-Object { ($_.CommandLine -ne $null) -and ($_.CommandLine -like '*${profile}*') } | ForEach-Object { $_.ProcessId }"`,
-        { encoding: 'utf8', windowsHide: true }
+      const out = execFileSync(
+        'powershell',
+        [
+          '-NoProfile',
+          '-Command',
+          "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | Where-Object { ($_.CommandLine -ne $null) -and ($_.CommandLine -like ('*' + $env:WA_PROFILE_DIR + '*')) } | ForEach-Object { $_.ProcessId }",
+        ],
+        {
+          encoding: 'utf8',
+          windowsHide: true,
+          env: { ...process.env, WA_PROFILE_DIR: profile },
+        }
       ).toString();
       const pids = (out.match(/\d+/g) || []).filter(
         (p) => Number(p) && Number(p) !== process.pid
@@ -217,10 +240,15 @@ function limpiarEstadoArranque() {
         } catch (_) {}
       }
     } else {
-      const out = execSync(`pgrep -f "${profile}" || true`, {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }).toString();
+      let out = '';
+      try {
+        out = execFileSync('pgrep', ['-f', profile], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }).toString();
+      } catch (_) {
+        out = '';
+      }
       const pids = (out.match(/\d+/g) || []).filter(
         (p) => Number(p) && Number(p) !== process.pid
       );
@@ -292,7 +320,7 @@ function detenerRespaldoPeriodico() {
  * Backoff exponencial; si revienta, se sigue reintentando SIN borrar la sesión.
  */
 async function reconectar(reason) {
-  if (reconnecting) return;
+  if (reconnecting || stopping) return;
   reconnecting = true;
   intentosReconexion++;
 
@@ -308,6 +336,10 @@ async function reconectar(reason) {
 
   try {
     await dormir(delay);
+    if (stopping) {
+      reconnecting = false;
+      return;
+    }
     await destruirNavegador(client);
     if (!seIntentoRestaurar && fs.existsSync(getBackupDir())) {
       seIntentoRestaurar = true;
@@ -333,7 +365,14 @@ async function reconectar(reason) {
       60_000
     );
     reconnecting = false;
-    setTimeout(() => reconectar(reason), próximoDelay);
+    if (!stopping) {
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        reconectar(reason).catch((e) => logger.error('Error en timer reconectar', { error: e.message }));
+      }, próximoDelay);
+      if (reconnectTimer.unref) reconnectTimer.unref();
+    }
     return;
   }
   reconnecting = false;
@@ -360,7 +399,11 @@ async function clearSessionLoggedOut(wc, reason) {
   } catch (err) {
     logger.error('Error al limpiar sesión', { error: err.message });
   }
-  process.exit(1);
+  seIntentoRestaurar = false;
+  intentosReconexion = 0;
+  reconectar('logged_out_clean').catch((e) =>
+    logger.error('Error reiniciando sesión tras logout', { error: e.message })
+  );
 }
 
 function onQr(handler) {
@@ -448,13 +491,13 @@ function buildClient() {
     if (!seIntentoRestaurar && fs.existsSync(getBackupDir())) {
       seIntentoRestaurar = true;
       logger.warn('QR solicitado pero hay respaldo: restaurando sesión para no pedir re-escan');
-      restaurarSesion();
-      try {
-        const browser = waClient.pupBrowser;
-        if (browser && typeof browser.close === 'function') {
-          browser.close().catch(() => {});
-        }
-      } catch (_) {}
+      (async () => {
+        await destruirNavegador(waClient).catch(() => {});
+        restaurarSesion();
+        await reconectar('qr_restore');
+      })().catch((err) => {
+        logger.error('Error restaurando sesión tras QR', { error: err.message });
+      });
       return;
     }
     handleQr(qr);
@@ -467,7 +510,9 @@ function buildClient() {
 
   waClient.on('auth_failure', (message) => {
     logger.error('Fallo de autenticación de WhatsApp', { message });
-    reconectar('auth_failure');
+    reconectar('auth_failure').catch((err) =>
+      logger.error('Error en reconectar tras auth_failure', { error: err.message })
+    );
   });
 
   waClient.on('ready', () => {
@@ -476,9 +521,10 @@ function buildClient() {
     waState.qr = null;
     global.__lastQr = null;
     intentosReconexion = 0;
+    seIntentoRestaurar = false;
     logger.info('Cliente de WhatsApp listo y conectado');
-    // Backup inmediato de la sesión sana + backup periódico.
-    respaldarSesion();
+    // Backup inmediato de la sesión sana (async) + backup periódico.
+    respaldarSesion().catch(() => {});
     iniciarRespaldoPeriodico();
     iniciarKeepalive(waState);
   });
@@ -496,19 +542,21 @@ function buildClient() {
     });
 
     if (reason === 'loggedOut' || reason === 'LOGOUT') {
-      clearSessionLoggedOut(waClient, reason);
+      clearSessionLoggedOut(waClient, reason).catch((err) =>
+        logger.error('Error en clearSessionLoggedOut', { error: err.message })
+      );
     } else {
-      reconectar(reason);
+      reconectar(reason).catch((err) =>
+        logger.error('Error en reconectar tras disconnected', { error: err.message })
+      );
     }
   });
 
   waClient.on('message', (msg) => {
     if (!messageHandler) return;
-    try {
-      messageHandler(msg, waClient, waState);
-    } catch (err) {
+    Promise.resolve(messageHandler(msg, client || waClient, waState)).catch((err) => {
       logger.error('Error en manejador de mensaje', { error: err.message });
-    }
+    });
   });
 
   waClient.on('error', (err) => {
@@ -599,13 +647,21 @@ async function startWhatsApp(deps) {
             });
           }
         }
-        logger.fatal(
-          'No se pudo inicializar WhatsApp tras varios intentos. Reiniciando para generar QR',
+        logger.error(
+          'No se pudo inicializar WhatsApp tras varios intentos. Esperando 60s antes de reintentar ciclo',
           { intentos: MAX_INTENTOS_INICIALIZACION }
         );
-        // El reinicio limpio (Docker restart:always) reutiliza la sesión si
-        // aún es válida; si se limpió (caso anterior), genera un QR nuevo.
-        process.exit(1);
+        seIntentoRestaurar = false;
+        if (!stopping) {
+          if (reconnectTimer) clearTimeout(reconnectTimer);
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            if (stopping) return;
+            client = buildClient();
+            initializeWithRetry(0);
+          }, 60_000);
+          if (reconnectTimer.unref) reconnectTimer.unref();
+        }
         return;
       }
       // Destruir el navegador que pudo quedar a medias (cierre gradual) y
@@ -613,10 +669,16 @@ async function startWhatsApp(deps) {
       // userDataDir.
       await destruirNavegador(client).catch(() => {});
       limpiarLockfiles();
-      setTimeout(() => {
-        client = buildClient();
-        initializeWithRetry(attempt + 1);
-      }, delay);
+      if (!stopping) {
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          if (stopping) return;
+          client = buildClient();
+          initializeWithRetry(attempt + 1);
+        }, delay);
+        if (reconnectTimer.unref) reconnectTimer.unref();
+      }
     }
   }
 
@@ -646,9 +708,31 @@ function getState() {
   return global.__waState || { connected: false, ready: false };
 }
 
+function getCurrentClient() {
+  return client;
+}
+
+async function stopWhatsApp() {
+  stopping = true;
+  detenerKeepalive();
+  detenerRespaldoPeriodico();
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  await destruirNavegador(client).catch(() => {});
+  client = null;
+  if (waState) {
+    waState.connected = false;
+    waState.ready = false;
+  }
+}
+
 module.exports = {
   startWhatsApp,
+  stopWhatsApp,
   createClient,
+  getCurrentClient,
   onQr,
   formatChatId,
   getState,

@@ -37,15 +37,50 @@ function nowLocalParts(now = new Date()) {
 }
 
 /**
- * Convierte una fecha/hora local de Bogotá a ISO UTC.
+ * Calcula el offset en milisegundos (UTC - local) para un instante dado en la
+ * zona horaria indicada usando Intl.DateTimeFormat (sin hardcodear UTC-5).
+ */
+function getTimezoneOffsetMs(utcDate, timeZone) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(utcDate);
+  const map = {};
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = Number(p.value);
+  }
+  const asUtc = Date.UTC(
+    map.year,
+    map.month - 1,
+    map.day,
+    map.hour === 24 ? 0 : map.hour,
+    map.minute,
+    map.second
+  );
+  return utcDate.getTime() - asUtc;
+}
+
+/**
+ * Convierte una fecha/hora local en `config.timezone` (por defecto America/Bogota)
+ * a ISO UTC.
  * @param {string} date YYYY-MM-DD
  * @param {string} time HH:MM
+ * @param {string} [timeZone]
  */
-function localToUtcIso(date, time) {
+function localToUtcIso(date, time, timeZone = config.timezone || 'America/Bogota') {
   const [y, m, d] = date.split('-').map(Number);
   const [hh, mm] = time.split(':').map(Number);
-  const utcMs = Date.UTC(y, m - 1, d, hh, mm, 0) + BOGOTA_OFFSET_MINUTES * 60 * 1000;
-  return new Date(utcMs).toISOString();
+  const naiveUtcMs = Date.UTC(y, m - 1, d, hh, mm, 0);
+  const offset1 = getTimezoneOffsetMs(new Date(naiveUtcMs), timeZone);
+  const candidate = naiveUtcMs + offset1;
+  const offset2 = getTimezoneOffsetMs(new Date(candidate), timeZone);
+  return new Date(naiveUtcMs + offset2).toISOString();
 }
 
 function isValidCalendarDate(date) {
@@ -130,24 +165,26 @@ function createSchedule(input, actor) {
   if (!actor) throw new ScheduleError('UNAUTHORIZED', 'Sesión requerida.');
   const data = validateScheduleInput(input);
   try {
-    const id = repo.createSchedule({
-      ...data,
-      timezone: config.timezone,
-      created_by_user_id: actor.userId,
-      created_by_username: actor.username,
+    return repo.runInTx(() => {
+      const id = repo.createSchedule({
+        ...data,
+        timezone: config.timezone,
+        created_by_user_id: actor.userId,
+        created_by_username: actor.username,
+      });
+      repo.insertScheduleAudit({
+        schedule_id: id,
+        action: 'CREATED',
+        actor_username: actor.username,
+        actor_user_id: actor.userId,
+        details: {
+          document: data.document,
+          destination_branch: data.destination_branch,
+          scheduled_at_utc: data.scheduled_at_utc,
+        },
+      });
+      return repo.getScheduleById(id);
     });
-    repo.insertScheduleAudit({
-      schedule_id: id,
-      action: 'CREATED',
-      actor_username: actor.username,
-      actor_user_id: actor.userId,
-      details: {
-        document: data.document,
-        destination_branch: data.destination_branch,
-        scheduled_at_utc: data.scheduled_at_utc,
-      },
-    });
-    return repo.getScheduleById(id);
   } catch (e) {
     if (/UNIQUE constraint failed/i.test(String(e.message))) {
       throw new ScheduleError(
@@ -190,10 +227,37 @@ function updateSchedule(id, input, actor) {
   };
   const data = validateScheduleInput(merged);
 
-  let ok = false;
   try {
-    ok = repo.updateSchedule(id, { ...data, timezone: config.timezone });
+    return repo.runInTx(() => {
+      const ok = repo.updateSchedule(id, { ...data, timezone: config.timezone });
+      if (!ok) {
+        throw new ScheduleError(
+          'NOT_EDITABLE',
+          'La programación ya no está en estado SCHEDULED; no se puede editar.'
+        );
+      }
+      repo.insertScheduleAudit({
+        schedule_id: id,
+        action: 'UPDATED',
+        actor_username: actor.username,
+        actor_user_id: actor.userId,
+        details: {
+          before: {
+            document: schedule.document,
+            destination_branch: schedule.destination_branch,
+            scheduled_at_utc: schedule.scheduled_at_utc,
+          },
+          after: {
+            document: data.document,
+            destination_branch: data.destination_branch,
+            scheduled_at_utc: data.scheduled_at_utc,
+          },
+        },
+      });
+      return repo.getScheduleById(id);
+    });
   } catch (e) {
+    if (e instanceof ScheduleError) throw e;
     if (/UNIQUE constraint failed/i.test(String(e.message))) {
       throw new ScheduleError(
         'DUPLICATE',
@@ -202,33 +266,6 @@ function updateSchedule(id, input, actor) {
     }
     throw e;
   }
-  if (!ok) {
-    throw new ScheduleError(
-      'NOT_EDITABLE',
-      'La programación ya no está en estado SCHEDULED; no se puede editar.'
-    );
-  }
-
-  repo.insertScheduleAudit({
-    schedule_id: id,
-    action: 'UPDATED',
-    actor_username: actor.username,
-    actor_user_id: actor.userId,
-    details: {
-      before: {
-        document: schedule.document,
-        destination_branch: schedule.destination_branch,
-        scheduled_at_utc: schedule.scheduled_at_utc,
-      },
-      after: {
-        document: data.document,
-        destination_branch: data.destination_branch,
-        scheduled_at_utc: data.scheduled_at_utc,
-      },
-    },
-  });
-
-  return repo.getScheduleById(id);
 }
 
 function cancelSchedule(id, actor) {
@@ -239,18 +276,20 @@ function cancelSchedule(id, actor) {
       'Solo se pueden cancelar programaciones en estado SCHEDULED (aún no despachadas).'
     );
   }
-  const ok = repo.cancelSchedule(id, actor.username);
-  if (!ok) {
-    throw new ScheduleError('NOT_CANCELLABLE', 'La programación ya no se puede cancelar.');
-  }
-  repo.insertScheduleAudit({
-    schedule_id: id,
-    action: 'CANCELLED',
-    actor_username: actor.username,
-    actor_user_id: actor.userId,
-    details: { previous_status: schedule.status },
+  return repo.runInTx(() => {
+    const ok = repo.cancelSchedule(id, actor.username);
+    if (!ok) {
+      throw new ScheduleError('NOT_CANCELLABLE', 'La programación ya no se puede cancelar.');
+    }
+    repo.insertScheduleAudit({
+      schedule_id: id,
+      action: 'CANCELLED',
+      actor_username: actor.username,
+      actor_user_id: actor.userId,
+      details: { previous_status: schedule.status },
+    });
+    return repo.getScheduleById(id);
   });
-  return repo.getScheduleById(id);
 }
 
 function listSchedules(query, actor) {

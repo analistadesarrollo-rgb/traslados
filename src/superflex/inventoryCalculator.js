@@ -76,9 +76,7 @@ function computeRecordRolls(record = {}, opts = {}) {
     const fin = parseNumericSeries(record.numeroFinal ?? record.serieNumericaFinal);
     if (ini !== null && fin !== null && fin >= ini) {
       const totalTickets = fin - ini + 1;
-      if (totalTickets >= ticketsPerRoll) {
-        return Math.floor(totalTickets / ticketsPerRoll);
-      }
+      return Math.floor(totalTickets / ticketsPerRoll);
     }
     return Math.round(qty * rollsPerBox);
   }

@@ -28,7 +28,8 @@ test('renderSchedules incluye selector de calendario y de hora al editar', () =>
 
 test('renderNumbers incluye controles de edición inline y petición PATCH', () => {
   const html = renderNumbers(admin);
-  assert.match(html, /onclick="openEdit\(/);
+  assert.match(html, /data-action="edit"/);
+  assert.match(html, /openEdit\(phone\)/);
   assert.match(html, /id="n-edit-box"/);
   assert.match(html, /id="ne-phone"/);
   assert.match(html, /id="ne-label"/);

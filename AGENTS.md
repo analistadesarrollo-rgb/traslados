@@ -1,6 +1,16 @@
 # AGENTS.md
 
-Bot de WhatsApp que automatiza los traslados de empleados (colocadores) entre sucursales en BusinessNET vía Puppeteer. Los comandos llegan como mensajes WhatsApp con formato `TRASLADO`, `DOCUMENTO` y `SUCURSAL` en líneas separadas.
+Bot de WhatsApp (**Bot Operativo**) que automatiza traslados de colocadores en BusinessNET, asignación de papelería en SuperFlex y restablecimiento de contraseñas en SuperFlex Security vía Puppeteer.
+
+## Memoria técnica del proyecto
+
+- Antes de explorar el proyecto, consultar `PROJECT_MAP.md`.
+- Usar el mapa como referencia inicial para localizar archivos y comprender la arquitectura.
+- No analizar nuevamente información ya documentada y vigente.
+- Consultar el código fuente original cuando sea necesario verificar una implementación.
+- No asumir que el mapa sustituye al código real.
+- Explorar únicamente los archivos relacionados con la solicitud.
+- Mantener actualizado `PROJECT_MAP.md` cuando un cambio afecte arquitectura, estructura, módulos, archivos importantes, integraciones o configuraciones.
 
 ## Comandos principales
 
@@ -67,26 +77,22 @@ Jenkins pipeline (`Jenkinsfile`): copia `.env` desde credenciales Jenkins, ejecu
 
 ## Autenticación del panel admin
 
-- Login con cookie firmada HMAC-SHA256 (HttpOnly, SameSite=Strict, 24h). El token incluye usuario/rol y se revalida contra la BD en cada request.
-- Administrador principal desde `.env`: `ADMIN_USER` / `ADMIN_PASSWORD` (no vive en la tabla `users`, no se puede deshabilitar).
-- Usuarios adicionales en la tabla `users`, con roles `admin` y `scheduler`. Contraseñas con `scrypt` + salt (`node:crypto`), nunca en texto plano.
+- Login con cookie firmada HMAC-SHA256 (`HttpOnly`, `SameSite=Strict`, 24h, `Secure` condicional). El token incluye `iat` y `tv` (`token_version`), revalidándose contra la BD en cada petición; `/logout` y cambios de contraseña/rol/estado invalidan sesiones previas.
+- Rate limit en `POST /login` (deshabilitado en `NODE_ENV=test`) y validación CSRF por `Origin`/`Referer` en mutaciones `/api/*`.
+- Administrador principal desde `.env`: `ADMIN_USER` / `ADMIN_PASSWORD` (no vive en la tabla `users`, no se puede deshabilitar). `SESSION_SECRET` y `SUPERFLEX_INTERNAL_TOKEN` pueden configurarse explícitamente o derivarse por SHA-256 desde `ADMIN_PASSWORD`.
+- Usuarios adicionales en la tabla `users`, con roles `admin` y `scheduler`. Contraseñas con `scrypt` (`N=32768,r=8,p=1`, compatible con hashes legacy `N=16384`) + salt (`node:crypto`), nunca en texto plano.
 - `/api/health` no requiere autenticación. El resto de `/api/*` acepta cookie o Basic Auth.
 
-## Usuarios y programación de traslados
+## SuperFlex (Papelería y Restablecimiento) y Resiliencia
 
-- Migración v3 crea `users`, `schedules` y `schedule_audit`, y agrega `origin`, `created_by_username` y `schedule_id` a `transfer_requests`.
-- El rol `scheduler` solo ve/gestiona sus propias programaciones; `admin` ve todas. La UI oculta funciones administrativas a `scheduler` y la API responde 403.
-- `scheduled_at_utc` guarda el instante absoluto calculado desde hora de Bogotá (UTC-5). La validación rechaza fechas/horas pasadas.
-- El planificador (`src/scheduler/index.js`) corre en el proceso worker: despacha `SCHEDULED -> QUEUED` de forma atómica e idempotente (transacción + `message_id = sched:<id>` + índice único parcial) y sincroniza el estado con `transfer_requests`.
-- Los traslados programados reutilizan la cola/worker/automatización existentes. El job lleva `notify:false` para no intentar enviar WhatsApp.
-- Si el servidor estuvo apagado, la programación vencida se despacha al arrancar y se marca `late=1` (visible en la UI).
-- Los formularios de fecha/hora usan un selector propio (`public/picker.js` + `public/picker.css`): calendario mensual y columnas de hora/minuto en zona Bogotá, sin dependencias externas.
-- Variables: `SCHEDULER_ENABLED`, `SCHEDULER_POLL_INTERVAL_MS`, `SCHEDULER_BATCH_SIZE`, `SCHEDULER_LATE_THRESHOLD_MS`, `APP_TIMEZONE`.
+- Dos workers aislados por MAC fija (`superflex-servired` `02:42:ac:19:01:01`, `superflex-multired` `02:42:ac:19:02:02`) autenticados por `x-internal-token` fail-closed (HTTP 503 si no hay token configurado).
+- Mutex por empresa (`src/services/superflexMutex.js`), timeout interno en `workerServer` (`SUPERFLEX_JOB_TIMEOUT_MS`), caché de idempotencia de 10m por `messageId` y recuperación de solicitudes huérfanas al arrancar el worker.
+- Rotación diaria de logs con limpieza automática a 30 días y redacción automática de secretos (`password`, `token`, `cookie`, etc.).
 
-## Inconsistencias conocidas (documentación vs código)
+## Pruebas unitarias actualizadas
 
-- `src/config/selectors.js` describe el traslado como "eliminar horario origen + agregar horario destino", pero `src/automation/index.js` usa `shifts.closeCurrentShift()` (edita la sucursal del turno activo). `addNewShift()` existe pero el orquestador no lo usa.
-- `.env.example` tenía `WORKER_CONcurrency` (corregido a `WORKER_CONCURRENCY`).
+- `npm run test:unit` incluye parser, validación, idempotencia, turnos, cola, `worker.test.js`, usuarios, programaciones, vistas, credenciales, números autorizados, SuperFlex (papelería, API, cliente y restablecimiento), alertas, `handlers.test.js` y `security-hardening.test.js`.
+- Migración v7 agrega `users.token_version` e índices de rendimiento e integridad en BD.
 
 ## Comando de despliegue
 

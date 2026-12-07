@@ -38,12 +38,15 @@ ENV CHROME_PATH=/usr/bin/chromium
 WORKDIR /app
 
 COPY package*.json ./
-RUN npm install --omit=dev
+RUN npm ci --omit=dev
 
 COPY . .
 COPY --from=tray-builder /build/out /app/tray-launcher
 RUN sed -i 's/\r$//' /app/superflex/entrypoint.sh && \
     chmod +x /app/superflex/entrypoint.sh && \
     mkdir -p data/superflex-session logs screenshots
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=45s --retries=3 \
+  CMD sh -c 'curl -fsS http://localhost:${SUPERFLEX_WORKER_PORT:-3001}/health || exit 1'
 
 CMD ["/app/superflex/entrypoint.sh"]

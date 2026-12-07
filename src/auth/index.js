@@ -215,6 +215,26 @@ function createSessionToken(user) {
   return `${body}.${sign(body)}`;
 }
 
+const revokedTokens = new Map();
+
+function tokenDigest(token) {
+  return crypto.createHash('sha256').update(String(token || '')).digest('hex');
+}
+
+function pruneRevokedTokens(now = Date.now()) {
+  if (revokedTokens.size === 0) return;
+  for (const [k, exp] of revokedTokens.entries()) {
+    if (exp <= now) revokedTokens.delete(k);
+  }
+}
+
+function revokeSessionToken(token) {
+  if (typeof token !== 'string' || !token) return;
+  const now = Date.now();
+  pruneRevokedTokens(now);
+  revokedTokens.set(tokenDigest(token), now + SESSION_TTL_MS);
+}
+
 function verifySessionToken(token) {
   if (typeof token !== 'string') return null;
   const idx = token.lastIndexOf('.');
@@ -222,6 +242,11 @@ function verifySessionToken(token) {
   const body = token.slice(0, idx);
   const sig = token.slice(idx + 1);
   if (!safeEqual(sig, sign(body))) return null;
+
+  const now = Date.now();
+  const digest = tokenDigest(token);
+  const revokedExp = revokedTokens.get(digest);
+  if (revokedExp && revokedExp > now) return null;
 
   let payload;
   try {
@@ -231,7 +256,6 @@ function verifySessionToken(token) {
   }
   if (!payload || !payload.u) return null;
   if (typeof payload.iat !== 'number' || !Number.isFinite(payload.iat)) return null;
-  const now = Date.now();
   if (payload.iat > now + 60000) return null;
   if (now - payload.iat > SESSION_TTL_MS) return null;
   return payload;
@@ -277,5 +301,6 @@ module.exports = {
   authenticateAsync,
   createSessionToken,
   verifySessionToken,
+  revokeSessionToken,
   resolveSessionUser,
 };

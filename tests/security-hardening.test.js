@@ -283,3 +283,31 @@ test('defensa CSRF permite POST mismo origen con puerto personalizado y x-forwar
   });
   assert.equal(rCross.status, 403);
 });
+
+test('POST /logout revoca también la sesión del administrador principal (.env)', async () => {
+  const loginRes = await dispatch(app, 'POST', '/login', {
+    rawBody: 'username=admin&password=' + encodeURIComponent('adminpass-test'),
+    contentType: 'application/x-www-form-urlencoded',
+  });
+  assert.equal(loginRes.status, 302);
+  const m = String(loginRes.headers['set-cookie'] || '').match(
+    new RegExp(auth.SESSION_COOKIE + '=([^;]+)')
+  );
+  assert.ok(m && m[1]);
+  const cookieHeader = `${auth.SESSION_COOKIE}=${m[1]}`;
+
+  const rBefore = await dispatch(app, 'GET', '/api/dashboard', {
+    headers: { cookie: cookieHeader },
+  });
+  assert.equal(rBefore.status, 200);
+
+  const rLogout = await dispatch(app, 'POST', '/logout', {
+    headers: { cookie: cookieHeader },
+  });
+  assert.equal(rLogout.status, 302);
+
+  const rAfter = await dispatch(app, 'GET', '/api/dashboard', {
+    headers: { cookie: cookieHeader },
+  });
+  assert.equal(rAfter.status, 401);
+});

@@ -173,6 +173,9 @@ function createApp() {
 
   function handleLogout(req, res) {
     const token = req.cookies[auth.SESSION_COOKIE];
+    if (token && typeof auth.revokeSessionToken === 'function') {
+      auth.revokeSessionToken(token);
+    }
     const payload = token ? auth.verifySessionToken(token) : null;
     if (payload && payload.id && typeof repo.bumpUserTokenVersion === 'function') {
       try {

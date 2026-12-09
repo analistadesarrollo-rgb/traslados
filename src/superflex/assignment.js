@@ -591,15 +591,24 @@ function createPaperListTracker(page) {
   async function waitForResponse(timeoutMs = 10000) {
     if (!attached) return state;
     if (state.seen && pending.size === 0) return state;
-    await Promise.race([
-      new Promise((resolve) => {
-        waiters.push(resolve);
-      }),
-      new Promise((resolve) => {
-        const t = setTimeout(resolve, Math.max(0, Number(timeoutMs) || 0));
-        if (t.unref) t.unref();
-      }),
-    ]);
+    let timer = null;
+    let waiterFn = null;
+    try {
+      await Promise.race([
+        new Promise((resolve) => {
+          waiterFn = resolve;
+          waiters.push(waiterFn);
+        }),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, Math.max(0, Number(timeoutMs) || 0));
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (waiterFn) {
+        waiters = waiters.filter((fn) => fn !== waiterFn);
+      }
+    }
     if (pending.size > 0) {
       await Promise.allSettled(Array.from(pending));
     }

@@ -504,6 +504,125 @@ async function readPageMessages(page) {
   );
 }
 
+function createPaperListTracker(page) {
+  const state = {
+    seen: false,
+    httpStatus: null,
+    authError: false,
+    httpError: false,
+    parseError: false,
+    records: null,
+    totalRegistros: null,
+    incompletePagination: false,
+  };
+  const pending = new Set();
+  let waiters = [];
+  let attached = false;
+
+  const notifyWaiters = () => {
+    if (pending.size > 0 || !state.seen) return;
+    const list = waiters;
+    waiters = [];
+    for (const fn of list) fn();
+  };
+
+  const onResponse = (res) => {
+    try {
+      const resUrl = typeof res.url === 'function' ? String(res.url() || '') : '';
+      if (!resUrl.includes('consultar-papeleria')) return;
+
+      const task = (async () => {
+        const status = typeof res.status === 'function' ? Number(res.status()) : 200;
+        state.seen = true;
+        state.httpStatus = status;
+
+        if (status === 401 || status === 403) {
+          state.authError = true;
+          state.httpError = true;
+          state.records = null;
+          return;
+        }
+        if (status >= 400) {
+          state.httpError = true;
+          state.records = null;
+          return;
+        }
+
+        const data = typeof res.json === 'function' ? await res.json().catch(() => null) : null;
+        if (data && Array.isArray(data.listado)) {
+          state.authError = false;
+          state.httpError = false;
+          state.parseError = false;
+          state.records = data.listado.map((item) => ({
+            tipoPapeleria: (item.tipoPapeleria && item.tipoPapeleria.nombre) || '',
+            unitDetected: (item.unidadMedida && item.unidadMedida.nombre) || '',
+            availableQuantity: item.cantidad,
+            serieAlf: item.serieAlfanumerica || '',
+            numeroInicial: item.serieNumericaInicial || '',
+            numeroFinal: item.serieNumericaFinal || '',
+          }));
+          const rawTotal = data.totalRegistros ?? data.totalElements ?? data.total ?? null;
+          const totalNum =
+            rawTotal === null || rawTotal === undefined || rawTotal === ''
+              ? null
+              : Number(rawTotal);
+          state.totalRegistros = Number.isFinite(totalNum) ? totalNum : null;
+          state.incompletePagination =
+            state.totalRegistros !== null && state.totalRegistros > state.records.length;
+        } else {
+          state.parseError = true;
+        }
+      })().finally(() => {
+        pending.delete(task);
+        notifyWaiters();
+      });
+
+      pending.add(task);
+    } catch {
+      // ignorar errores leyendo listado pasivo
+    }
+  };
+
+  if (page && typeof page.on === 'function') {
+    page.on('response', onResponse);
+    attached = true;
+  }
+
+  async function waitForResponse(timeoutMs = 10000) {
+    if (!attached) return state;
+    if (state.seen && pending.size === 0) return state;
+    await Promise.race([
+      new Promise((resolve) => {
+        waiters.push(resolve);
+      }),
+      new Promise((resolve) => {
+        const t = setTimeout(resolve, Math.max(0, Number(timeoutMs) || 0));
+        if (t.unref) t.unref();
+      }),
+    ]);
+    if (pending.size > 0) {
+      await Promise.allSettled(Array.from(pending));
+    }
+    return state;
+  }
+
+  async function detach() {
+    if (attached && page && typeof page.off === 'function') {
+      page.off('response', onResponse);
+      attached = false;
+    }
+    if (pending.size > 0) {
+      await Promise.allSettled(Array.from(pending));
+    }
+  }
+
+  return {
+    state,
+    waitForResponse,
+    detach,
+  };
+}
+
 async function readAvailablePaperTableOnly(page) {
   return page.evaluate(
     (tableSels, emptyIndicators, availableTitle) => {
@@ -539,12 +658,13 @@ async function readAvailablePaperTableOnly(page) {
 
       if (!targetTable) {
         const bodyNorm = normalize(document.body ? document.body.innerText : '');
-        const hasAvailableSection =
-          bodyNorm.includes(normalize(availableTitle)) ||
-          (emptyIndicators || []).some((ind) => bodyNorm.includes(normalize(ind)));
+        const hasExplicitEmpty = (emptyIndicators || []).some((ind) =>
+          bodyNorm.includes(normalize(ind))
+        );
         return {
           found: false,
-          reason: hasAvailableSection ? 'empty' : 'table-not-found',
+          reason: hasExplicitEmpty ? 'empty' : 'table-not-found',
+          explicitEmpty: hasExplicitEmpty,
         };
       }
 
@@ -564,7 +684,16 @@ async function readAvailablePaperTableOnly(page) {
       );
 
       if (rows.length === 0) {
-        return { found: false, reason: 'empty', allRecords: [] };
+        const tblNorm = normalize(targetTable.innerText || '');
+        const hasExplicitEmpty = (emptyIndicators || []).some((ind) =>
+          tblNorm.includes(normalize(ind))
+        );
+        return {
+          found: false,
+          reason: 'empty',
+          explicitEmpty: hasExplicitEmpty,
+          allRecords: [],
+        };
       }
 
       const findCol = (keywords, fallbackIdx) => {
@@ -938,28 +1067,7 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
     await waitForSpinnerGone(page, 6000);
 
     // Escuchar de forma pasiva consultar-papeleria para enriquecer el inventario real
-    let apiPaperRecords = null;
-    const onPaperListResponse = async (res) => {
-      try {
-        if (!res.url().includes('consultar-papeleria') || res.status() >= 400) return;
-        const data = await res.json().catch(() => null);
-        if (data && Array.isArray(data.listado)) {
-          apiPaperRecords = data.listado.map((item) => ({
-            tipoPapeleria: (item.tipoPapeleria && item.tipoPapeleria.nombre) || '',
-            unitDetected: (item.unidadMedida && item.unidadMedida.nombre) || '',
-            availableQuantity: item.cantidad,
-            serieAlf: item.serieAlfanumerica || '',
-            numeroInicial: item.serieNumericaInicial || '',
-            numeroFinal: item.serieNumericaFinal || '',
-          }));
-        }
-      } catch {
-        // ignorar errores leyendo listado pasivo
-      }
-    };
-    if (typeof page.on === 'function') {
-      page.on('response', onPaperListResponse);
-    }
+    const paperTracker = createPaperListTracker(page);
 
     let paperRes;
     try {
@@ -1081,30 +1189,43 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
       // 4) Listado Papelería Disponible -> validar registros y cantidad antes de seleccionar
       paperRes = await readAndSelectFirstAvailablePaper(page, targetQty);
     } finally {
-      if (typeof page.off === 'function') {
-        page.off('response', onPaperListResponse);
-      }
+      await paperTracker.detach();
     }
 
     const cleanDoc = String(document).trim();
     const alertCfg = config.superflex.paperAlerts || {};
+    const isRemoteHttp = /^https?:\/\//i.test(String(url || '').trim());
+    const trackedRecords = paperTracker.state.records;
     const sourceRecords =
-      Array.isArray(apiPaperRecords) && apiPaperRecords.length > 0
-        ? apiPaperRecords
+      Array.isArray(trackedRecords) && trackedRecords.length > 0
+        ? trackedRecords
         : (paperRes && Array.isArray(paperRes.allRecords) ? paperRes.allRecords : []);
     const inventorySummary = inventoryCalculator.summarizeInventory(sourceRecords, {
       ticketsPerRoll: alertCfg.ticketsPerRoll,
       rollsPerBox: alertCfg.rollsPerBox,
     });
+    const inventoryTrustworthy =
+      !paperTracker.state.httpError && !paperTracker.state.incompletePagination;
 
     if (!paperRes.found) {
       if (paperRes.reason === 'empty') {
+        const emptyConfirmed = isRemoteHttp
+          ? Array.isArray(trackedRecords) &&
+            trackedRecords.length === 0 &&
+            inventoryTrustworthy
+          : !!paperRes.explicitEmpty;
         throw new errors.SuperFlexNoPaperAvailableError(undefined, {
-          inventory: {
-            confirmed: true,
-            availableRolls: 0,
-            rowCount: 0,
-          },
+          inventory: emptyConfirmed
+            ? {
+                confirmed: true,
+                availableRolls: 0,
+                rowCount: 0,
+              }
+            : {
+                confirmed: false,
+                availableRolls: null,
+                rowCount: 0,
+              },
         });
       }
       throw new errors.SuperFlexDocumentNotFoundError(cleanDoc);
@@ -1126,11 +1247,17 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
         requiredQuantity: qtyCheck.requiredQuantity,
       });
       throw new errors.SuperFlexNoPaperAvailableError(undefined, {
-        inventory: {
-          confirmed: true,
-          availableRolls: inventorySummary.totalRolls,
-          rowCount: inventorySummary.rowCount,
-        },
+        inventory: inventoryTrustworthy
+          ? {
+              confirmed: true,
+              availableRolls: inventorySummary.totalRolls,
+              rowCount: inventorySummary.rowCount,
+            }
+          : {
+              confirmed: false,
+              availableRolls: null,
+              rowCount: inventorySummary.rowCount,
+            },
       });
     }
     await brw.waitMs(800);
@@ -1463,12 +1590,19 @@ async function executeAssignment({ document, requestId = null, deps = {} }) {
         numeroInicial: record.numeroInicial,
         numeroFinal: record.numeroFinal,
       },
-      inventory: {
-        confirmed: true,
-        beforeRolls: inventorySummary.totalRolls,
-        availableRolls: afterRolls,
-        rowCount: inventorySummary.rowCount,
-      },
+      inventory: inventoryTrustworthy
+        ? {
+            confirmed: true,
+            beforeRolls: inventorySummary.totalRolls,
+            availableRolls: afterRolls,
+            rowCount: inventorySummary.rowCount,
+          }
+        : {
+            confirmed: false,
+            beforeRolls: null,
+            availableRolls: null,
+            rowCount: inventorySummary.rowCount,
+          },
     };
   } catch (err) {
     if (page) {
@@ -1544,7 +1678,11 @@ async function checkAvailableInventory({ deps = {} } = {}) {
   const tray = deps.trayClient || trayClient;
   const brw = deps.browser || browser;
   const sess = deps.session || session;
+  const alertCfg = deps.paperAlerts || (config.superflex && config.superflex.paperAlerts) || {};
+  const responseWaitMs =
+    deps.responseTimeoutMs !== undefined ? Number(deps.responseTimeoutMs) : 10000;
   const company = workerCfg.company || 'SUPERFLEX';
+  const isRemoteHttp = /^https?:\/\//i.test(String(url || '').trim());
 
   let mac = null;
   let page = null;
@@ -1571,133 +1709,258 @@ async function checkAvailableInventory({ deps = {} } = {}) {
       throw new errors.SuperFlexLoginFailedError(loginRes.error);
     }
 
-    try {
-      await navigateMenuPath(page);
-      await waitForCreateButton(page);
-    } catch (navErr) {
-      if (await sess.isLoginPage(page)) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        await navigateMenuPath(page);
+        await waitForCreateButton(page);
+      } catch (navErr) {
+        if (await sess.isLoginPage(page)) {
+          sess.resetSessionState();
+          const retry = await sess.ensureLoggedIn(page, {
+            url,
+            user: workerCfg.user,
+            password: workerCfg.password,
+            timeoutMs: workerCfg.timeoutMs,
+            force: true,
+          });
+          if (!retry.ok) {
+            throw new errors.SuperFlexSessionExpiredError(retry.error);
+          }
+          await navigateMenuPath(page);
+          await waitForCreateButton(page);
+        } else {
+          throw navErr;
+        }
+      }
+
+      const createClicked = await clickByTextOrSelectors(
+        page,
+        selectors.MENU.createButtonSelectors,
+        selectors.MENU.createButtonText
+      );
+      if (!createClicked) {
+        throw new errors.SuperFlexError(
+          'CREATE_BUTTON_NOT_FOUND',
+          'No se encontró el botón Crear en 5-asignar Papelería.'
+        );
+      }
+      await brw.waitMs(1200);
+      await dismissToasts(page);
+      await waitForSpinnerGone(page, 6000);
+
+      const paperTracker = createPaperListTracker(page);
+      let tableRes;
+      let pageMsgs = { alerts: [], toastTexts: [] };
+
+      try {
+        const movRes = await selectNativeOrPrimeDropdown(
+          page,
+          selectors.FORM.movementTypeSelectors,
+          selectors.FORM.movementTypeValue,
+          ['Seleccione el tipo de movimiento', 'OFICINA - USUARIO']
+        );
+        if (!movRes.ok) {
+          if (attempt === 0 && (await sess.isLoginPage(page))) {
+            logger.warn(
+              'Sesión expirada antes de seleccionar tipo de movimiento; reautenticando',
+              { company }
+            );
+            sess.resetSessionState();
+            const retry = await sess.ensureLoggedIn(page, {
+              url,
+              user: workerCfg.user,
+              password: workerCfg.password,
+              timeoutMs: workerCfg.timeoutMs,
+              force: true,
+            });
+            if (!retry.ok) {
+              throw new errors.SuperFlexSessionExpiredError(retry.error);
+            }
+            continue;
+          }
+          throw new errors.SuperFlexError(
+            'MOVEMENT_TYPE_ERROR',
+            `No se pudo seleccionar Tipo movimientos "${selectors.FORM.movementTypeValue}".`
+          );
+        }
+
+        await page
+          .waitForFunction(
+            () => {
+              const inp = document.querySelector('input[placeholder*="Origen"]');
+              if (!inp) return true;
+              return !!inp.value && inp.value.trim().length > 0;
+            },
+            { timeout: 8000 }
+          )
+          .catch(() => {});
+        await waitForSpinnerGone(page, 8000);
+        if (isRemoteHttp) {
+          await paperTracker.waitForResponse(responseWaitMs);
+        }
+        await waitForSpinnerGone(page, 4000);
+        await brw.waitMs(300);
+        tableRes = await readAvailablePaperTableOnly(page);
+        pageMsgs = await readPageMessages(page).catch(() => ({ alerts: [], toastTexts: [] }));
+      } finally {
+        await paperTracker.detach();
+      }
+
+      const apiState = paperTracker.state;
+
+      if (attempt === 0 && (apiState.authError || (await sess.isLoginPage(page)))) {
+        logger.warn(
+          'Sesión SuperFlex expirada durante consulta de inventario; reautenticando',
+          { company, httpStatus: apiState.httpStatus }
+        );
+        sess.resetSessionState();
         const retry = await sess.ensureLoggedIn(page, {
           url,
           user: workerCfg.user,
           password: workerCfg.password,
           timeoutMs: workerCfg.timeoutMs,
+          force: true,
         });
         if (!retry.ok) {
           throw new errors.SuperFlexSessionExpiredError(retry.error);
         }
-        await navigateMenuPath(page);
-        await waitForCreateButton(page);
-      } else {
-        throw navErr;
+        continue;
       }
-    }
 
-    const createClicked = await clickByTextOrSelectors(
-      page,
-      selectors.MENU.createButtonSelectors,
-      selectors.MENU.createButtonText
-    );
-    if (!createClicked) {
-      throw new errors.SuperFlexError(
-        'CREATE_BUTTON_NOT_FOUND',
-        'No se encontró el botón Crear en 5-asignar Papelería.'
-      );
-    }
-    await brw.waitMs(1200);
-    await dismissToasts(page);
-    await waitForSpinnerGone(page, 6000);
-
-    let apiPaperRecords = null;
-    const onPaperListResponse = async (res) => {
-      try {
-        if (!res.url().includes('consultar-papeleria') || res.status() >= 400) return;
-        const data = await res.json().catch(() => null);
-        if (data && Array.isArray(data.listado)) {
-          apiPaperRecords = data.listado.map((item) => ({
-            tipoPapeleria: (item.tipoPapeleria && item.tipoPapeleria.nombre) || '',
-            unitDetected: (item.unidadMedida && item.unidadMedida.nombre) || '',
-            availableQuantity: item.cantidad,
-            serieAlf: item.serieAlfanumerica || '',
-            numeroInicial: item.serieNumericaInicial || '',
-            numeroFinal: item.serieNumericaFinal || '',
-          }));
-        }
-      } catch {
-        /* ignore */
+      if (apiState.httpError) {
+        logger.warn('Consulta de inventario SuperFlex devolvió error HTTP', {
+          company,
+          httpStatus: apiState.httpStatus,
+          authError: apiState.authError,
+        });
+        return {
+          ok: false,
+          company,
+          mac,
+          errorCode: apiState.authError ? 'SESSION_EXPIRED' : 'INVENTORY_API_ERROR',
+          error: `SuperFlex respondió HTTP ${apiState.httpStatus} consultando papelería disponible.`,
+          inventory: { confirmed: false, availableRolls: null, rowCount: 0 },
+        };
       }
-    };
-    if (typeof page.on === 'function') {
-      page.on('response', onPaperListResponse);
-    }
 
-    let tableRes;
-    try {
-      const movRes = await selectNativeOrPrimeDropdown(
-        page,
-        selectors.FORM.movementTypeSelectors,
-        selectors.FORM.movementTypeValue,
-        ['Seleccione el tipo de movimiento', 'OFICINA - USUARIO']
-      );
-      if (!movRes.ok) {
-        throw new errors.SuperFlexError(
-          'MOVEMENT_TYPE_ERROR',
-          `No se pudo seleccionar Tipo movimientos "${selectors.FORM.movementTypeValue}".`
-        );
-      }
-      await page
-        .waitForFunction(
-          () => {
-            const inp = document.querySelector('input[placeholder*="Origen"]');
-            if (!inp) return true;
-            return !!inp.value && inp.value.trim().length > 0;
+      if (apiState.incompletePagination) {
+        logger.warn('Listado de papelería SuperFlex con paginación incompleta', {
+          company,
+          receivedRows: Array.isArray(apiState.records) ? apiState.records.length : 0,
+          totalRegistros: apiState.totalRegistros,
+        });
+        return {
+          ok: false,
+          company,
+          mac,
+          errorCode: 'INVENTORY_INCOMPLETE_PAGINATION',
+          error: `Listado incompleto (${apiState.records.length} de ${apiState.totalRegistros} registros).`,
+          inventory: {
+            confirmed: false,
+            availableRolls: null,
+            rowCount: Array.isArray(apiState.records) ? apiState.records.length : 0,
           },
-          { timeout: 8000 }
-        )
-        .catch(() => {});
-      await waitForSpinnerGone(page, 8000);
-      await brw.waitMs(1500);
-      tableRes = await readAvailablePaperTableOnly(page);
-    } finally {
-      if (typeof page.off === 'function') {
-        page.off('response', onPaperListResponse);
+        };
       }
-    }
 
-    let records = null;
-    if (Array.isArray(apiPaperRecords)) {
-      records = apiPaperRecords;
-    } else if (tableRes && (tableRes.found || tableRes.reason === 'empty')) {
-      records = tableRes.allRecords || [];
-    }
+      let records = null;
+      let source = null;
 
-    if (records === null) {
-      return {
-        ok: false,
+      if (Array.isArray(apiState.records)) {
+        if (
+          apiState.records.length === 0 &&
+          Array.isArray(pageMsgs.alerts) &&
+          pageMsgs.alerts.length > 0
+        ) {
+          logger.warn('Respuesta vacía acompañada de alertas en pantalla; descartando lectura', {
+            company,
+            alerts: pageMsgs.alerts,
+          });
+          return {
+            ok: false,
+            company,
+            mac,
+            errorCode: 'INVENTORY_API_ERROR',
+            error: `SuperFlex mostró alerta durante la consulta: ${pageMsgs.alerts.join(' | ')}`,
+            inventory: { confirmed: false, availableRolls: null, rowCount: 0 },
+          };
+        }
+        records = apiState.records;
+        source = 'api';
+      } else if (isRemoteHttp) {
+        if (tableRes && tableRes.found && Array.isArray(tableRes.allRecords) && tableRes.allRecords.length > 0) {
+          records = tableRes.allRecords;
+          source = 'dom_non_empty';
+        } else {
+          logger.warn('Consulta periódica de inventario sin respuesta HTTP 200 confirmada de consultar-papeleria', {
+            company,
+            seenApiResponse: apiState.seen,
+            httpStatus: apiState.httpStatus,
+            parseError: apiState.parseError,
+            domReason: tableRes && tableRes.reason,
+          });
+          return {
+            ok: false,
+            company,
+            mac,
+            errorCode: 'INVENTORY_NOT_CONFIRMED',
+            error: 'No se recibió respuesta HTTP 200 confirmada de consultar-papeleria.',
+            inventory: { confirmed: false, availableRolls: null, rowCount: 0 },
+          };
+        }
+      } else if (tableRes && tableRes.found) {
+        records = tableRes.allRecords || [];
+        source = 'dom_mock';
+      } else if (tableRes && tableRes.reason === 'empty' && tableRes.explicitEmpty) {
+        records = [];
+        source = 'dom_mock_empty';
+      } else {
+        return {
+          ok: false,
+          company,
+          mac,
+          errorCode: 'INVENTORY_NOT_CONFIRMED',
+          error: 'No se pudo confirmar la tabla de papelería disponible.',
+          inventory: { confirmed: false, availableRolls: null, rowCount: 0 },
+        };
+      }
+
+      const summary = inventoryCalculator.summarizeInventory(records, {
+        ticketsPerRoll: alertCfg.ticketsPerRoll,
+        rollsPerBox: alertCfg.rollsPerBox,
+      });
+
+      logger.info('Consulta periódica de inventario SuperFlex completada', {
         company,
         mac,
-        errorCode: 'INVENTORY_NOT_CONFIRMED',
-        error: 'No se pudo confirmar la tabla de papelería disponible.',
-        inventory: { confirmed: false, availableRolls: null, rowCount: 0 },
+        source,
+        httpStatus: apiState.httpStatus,
+        totalRegistros: apiState.totalRegistros,
+        availableRolls: summary.totalRolls,
+        rowCount: summary.rowCount,
+      });
+
+      return {
+        ok: true,
+        company,
+        mac,
+        inventory: {
+          confirmed: true,
+          source,
+          httpStatus: apiState.httpStatus,
+          availableRolls: summary.totalRolls,
+          rowCount: summary.rowCount,
+        },
       };
     }
 
-    const summary = inventoryCalculator.summarizeInventory(records);
-    logger.info('Consulta periódica de inventario SuperFlex completada', {
-      company,
-      mac,
-      availableRolls: summary.totalRolls,
-      rowCount: summary.rowCount,
-    });
-
     return {
-      ok: true,
+      ok: false,
       company,
       mac,
-      inventory: {
-        confirmed: true,
-        availableRolls: summary.totalRolls,
-        rowCount: summary.rowCount,
-      },
+      errorCode: 'SESSION_EXPIRED',
+      error: 'No fue posible completar la consulta tras reautenticación.',
+      inventory: { confirmed: false, availableRolls: null, rowCount: 0 },
     };
   } catch (err) {
     const msg = String((err && err.message) || err);

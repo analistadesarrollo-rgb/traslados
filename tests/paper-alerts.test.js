@@ -421,3 +421,320 @@ test('paperInventoryMonitor ignora fallos parciales (ok:false) y omite si WhatsA
   assert.match(sent[0].text, /MULTIRED/);
   assert.match(sent[0].text, /18 rollos disponibles/);
 });
+
+test('paperInventoryMonitor: doble verificación suprime falso agotamiento (0 -> 32) y fallos en re-consulta', async () => {
+  const sent = [];
+  const opts = {
+    enabled: true,
+    monitorEnabled: true,
+    confirmDelayMs: 1,
+    sendDelayMs: 0,
+    retryDelayMs: 0,
+    sleep: async () => {},
+  };
+
+  // Escenario A: 1ra lectura da 0 (anómalo), 2da lectura confirma 32 -> NO alerta y actualiza a 32
+  let seqA = [0, 32];
+  const rA = await paperInventoryMonitor.runCheckOnce({
+    companies: ['SERVIRED'],
+    isReady: () => true,
+    client: {
+      async checkInventory(company) {
+        const rolls = seqA.shift();
+        return { ok: true, company, inventory: { confirmed: true, availableRolls: rolls, rowCount: rolls > 0 ? 1 : 0 } };
+      },
+    },
+    sendToPhone: async (phone, text) => {
+      sent.push({ phone, text });
+    },
+    options: opts,
+  });
+  assert.equal(rA.results[0].ok, true);
+  assert.equal(rA.results[0].availableRolls, 32);
+  assert.equal(rA.results[0].alertAction, 'normal');
+  assert.equal(sent.length, 0);
+  assert.equal(repo.getPaperAlertState('SERVIRED').last_available_rolls, 32);
+
+  // Escenario B: 1ra lectura da 0, 2da lectura falla -> suprime alerta (recheck_failed)
+  let callsB = 0;
+  const rB = await paperInventoryMonitor.runCheckOnce({
+    companies: ['SERVIRED'],
+    isReady: () => true,
+    client: {
+      async checkInventory(company) {
+        callsB += 1;
+        if (callsB === 1) {
+          return { ok: true, company, inventory: { confirmed: true, availableRolls: 0, rowCount: 0 } };
+        }
+        return { ok: false, errorCode: 'SUPERFLEX_TIMEOUT', inventory: { confirmed: false, availableRolls: null, rowCount: 0 } };
+      },
+    },
+    sendToPhone: async (phone, text) => {
+      sent.push({ phone, text });
+    },
+    options: opts,
+  });
+  assert.equal(rB.results[0].ok, false);
+  assert.equal(rB.results[0].errorCode, 'RECHECK_NOT_CONFIRMED');
+  assert.equal(rB.results[0].alertAction, 'recheck_failed');
+  assert.equal(sent.length, 0);
+
+  // Escenario C: 1ra lectura da 0, 2da confirma 15 -> envía LOW_INVENTORY (15), NO EXHAUSTED
+  let seqC = [0, 15];
+  const rC = await paperInventoryMonitor.runCheckOnce({
+    companies: ['SERVIRED'],
+    isReady: () => true,
+    client: {
+      async checkInventory(company) {
+        const rolls = seqC.shift();
+        return { ok: true, company, inventory: { confirmed: true, availableRolls: rolls, rowCount: rolls > 0 ? 1 : 0 } };
+      },
+    },
+    sendToPhone: async (phone, text) => {
+      sent.push({ phone, text });
+    },
+    options: opts,
+  });
+  assert.equal(rC.results[0].ok, true);
+  assert.equal(rC.results[0].availableRolls, 15);
+  assert.equal(rC.results[0].alertAction, 'alert_queued');
+  assert.equal(sent.length, 3);
+  assert.match(sent[0].text, /15 rollos disponibles/);
+  assert.doesNotMatch(sent[0].text, /PAPELERÍA AGOTADA/);
+
+  // Si ya se envió LOW_INVENTORY (low_alert_sent=1) y lee 14, NO hace doble consulta innecesaria
+  let callsLowRepeat = 0;
+  const rLowRepeat = await paperInventoryMonitor.runCheckOnce({
+    companies: ['SERVIRED'],
+    isReady: () => true,
+    client: {
+      async checkInventory(company) {
+        callsLowRepeat += 1;
+        return { ok: true, company, inventory: { confirmed: true, availableRolls: 14, rowCount: 1 } };
+      },
+    },
+    sendToPhone: async (phone, text) => {
+      sent.push({ phone, text });
+    },
+    options: opts,
+  });
+  assert.equal(callsLowRepeat, 1);
+  assert.equal(rLowRepeat.results[0].alertAction, 'duplicate_suppressed');
+
+  // Escenario D: Ambas lecturas confirman 0 -> envía EXHAUSTED 1 sola vez
+  let callsD = 0;
+  const rD = await paperInventoryMonitor.runCheckOnce({
+    companies: ['SERVIRED'],
+    isReady: () => true,
+    client: {
+      async checkInventory(company) {
+        callsD += 1;
+        return { ok: true, company, inventory: { confirmed: true, availableRolls: 0, rowCount: 0 } };
+      },
+    },
+    sendToPhone: async (phone, text) => {
+      sent.push({ phone, text });
+    },
+    options: opts,
+  });
+  assert.equal(callsD, 2);
+  assert.equal(rD.results[0].ok, true);
+  assert.equal(rD.results[0].availableRolls, 0);
+  assert.equal(rD.results[0].alertAction, 'alert_queued');
+  assert.equal(sent.length, 6);
+  assert.match(sent[3].text, /PAPELERÍA AGOTADA/);
+});
+
+test('checkAvailableInventory (https): exige respuesta HTTP 200 de consultar-papeleria y reautentica ante 401', async () => {
+  const { EventEmitter } = require('node:events');
+  const { checkAvailableInventory } = require('../src/superflex/assignment');
+
+  function makeMockPage(onSelectMovement) {
+    const p = new EventEmitter();
+    p.url = () =>
+      'https://prod-superflex-admin.codesa.com.co/sf-admin-web-comunes/admin/papeleria/asignar-papeleria';
+    p.waitForFunction = async () => true;
+    p.goto = async () => {};
+    p.evaluate = async (_fn, ...args) => {
+      if (args.length === 1 && args[0] === 'crear') return true;
+      if (args.length === 1 && typeof args[0] === 'string' && args[0].includes('crear')) return true;
+      if (args.length === 2 && args[1] === 'OFICINA - USUARIO') {
+        await onSelectMovement(p);
+        return { foundSelect: true, ok: true, selectedText: 'OFICINA - USUARIO' };
+      }
+      if (args.length === 3 && Array.isArray(args[0]) && typeof args[2] === 'string') {
+        return { found: false, reason: 'empty', explicitEmpty: true, allRecords: [] };
+      }
+      if (args.length === 3 && Array.isArray(args[0]) && typeof args[2] === 'object') {
+        return { alerts: [], successAlerts: [], toastTexts: [], hasSuccess: false, matchedNotFound: null, bodyText: '' };
+      }
+      return 0;
+    };
+    return p;
+  }
+
+  const fakeTray = { async getMacInfo() { return { reachable: true, mac: '02:42:AC:19:01:01' }; } };
+  const fakeWorkerCfg = { company: 'SERVIRED', user: '123456', password: 'secret', timeoutMs: 5000 };
+  const baseBrowser = (page) => ({
+    async getPage() { return page; },
+    async waitMs() {},
+    async settle() {},
+    async closeBrowser() {},
+  });
+
+  // 1) DOM vacío sin respuesta de consultar-papeleria -> INVENTORY_NOT_CONFIRMED (NUNCA confirma 0)
+  const pNoResp = makeMockPage(() => {});
+  const resNoResp = await checkAvailableInventory({
+    deps: {
+      url: 'https://prod-superflex-admin.codesa.com.co/sf-admin-web-home/login',
+      workerCfg: fakeWorkerCfg,
+      trayClient: fakeTray,
+      browser: baseBrowser(pNoResp),
+      session: {
+        async ensureLoggedIn() { return { ok: true }; },
+        async isLoginPage() { return false; },
+        resetSessionState() {},
+      },
+      responseTimeoutMs: 20,
+    },
+  });
+  assert.equal(resNoResp.ok, false);
+  assert.equal(resNoResp.errorCode, 'INVENTORY_NOT_CONFIRMED');
+  assert.equal(resNoResp.inventory.confirmed, false);
+
+  // 2) consultar-papeleria HTTP 500 -> INVENTORY_API_ERROR
+  const p500 = makeMockPage((p) => {
+    setTimeout(() => {
+      p.emit('response', {
+        url: () => 'https://prod-superflex-admin.codesa.com.co/api/consultar-papeleria',
+        status: () => 500,
+        json: async () => ({ mensaje: 'Error interno' }),
+      });
+    }, 5);
+  });
+  const res500 = await checkAvailableInventory({
+    deps: {
+      url: 'https://prod-superflex-admin.codesa.com.co/sf-admin-web-home/login',
+      workerCfg: fakeWorkerCfg,
+      trayClient: fakeTray,
+      browser: baseBrowser(p500),
+      session: {
+        async ensureLoggedIn() { return { ok: true }; },
+        async isLoginPage() { return false; },
+        resetSessionState() {},
+      },
+      responseTimeoutMs: 500,
+    },
+  });
+  assert.equal(res500.ok, false);
+  assert.equal(res500.errorCode, 'INVENTORY_API_ERROR');
+  assert.equal(res500.inventory.confirmed, false);
+
+  // 3) consultar-papeleria HTTP 401 -> reautentica con force:true y el 2do intento HTTP 200 devuelve 32 rollos
+  let movCalls = 0;
+  let forceReauthSeen = false;
+  const p401Then200 = makeMockPage((p) => {
+    movCalls += 1;
+    const step = movCalls;
+    setTimeout(() => {
+      if (step === 1) {
+        p.emit('response', {
+          url: () => 'https://prod-superflex-admin.codesa.com.co/api/consultar-papeleria',
+          status: () => 401,
+          json: async () => ({ mensaje: 'No autorizado' }),
+        });
+      } else {
+        p.emit('response', {
+          url: () => 'https://prod-superflex-admin.codesa.com.co/api/consultar-papeleria',
+          status: () => 200,
+          json: async () => ({
+            listado: [{ unidadMedida: { nombre: 'ROLLO' }, cantidad: 32 }],
+            totalRegistros: 1,
+          }),
+        });
+      }
+    }, 5);
+  });
+  const res401 = await checkAvailableInventory({
+    deps: {
+      url: 'https://prod-superflex-admin.codesa.com.co/sf-admin-web-home/login',
+      workerCfg: fakeWorkerCfg,
+      trayClient: fakeTray,
+      browser: baseBrowser(p401Then200),
+      session: {
+        async ensureLoggedIn(_p, opts) {
+          if (opts && opts.force) forceReauthSeen = true;
+          return { ok: true };
+        },
+        async isLoginPage() { return false; },
+        resetSessionState() {},
+      },
+      responseTimeoutMs: 500,
+    },
+  });
+  assert.equal(forceReauthSeen, true);
+  assert.equal(res401.ok, true);
+  assert.equal(res401.inventory.confirmed, true);
+  assert.equal(res401.inventory.availableRolls, 32);
+  assert.equal(res401.inventory.source, 'api');
+  assert.equal(res401.inventory.httpStatus, 200);
+
+  // 4) consultar-papeleria HTTP 200 con listado: [] -> sí confirma 0 rollos
+  const pEmpty200 = makeMockPage((p) => {
+    setTimeout(() => {
+      p.emit('response', {
+        url: () => 'https://prod-superflex-admin.codesa.com.co/api/consultar-papeleria',
+        status: () => 200,
+        json: async () => ({ listado: [], totalRegistros: 0 }),
+      });
+    }, 5);
+  });
+  const resEmpty200 = await checkAvailableInventory({
+    deps: {
+      url: 'https://prod-superflex-admin.codesa.com.co/sf-admin-web-home/login',
+      workerCfg: fakeWorkerCfg,
+      trayClient: fakeTray,
+      browser: baseBrowser(pEmpty200),
+      session: {
+        async ensureLoggedIn() { return { ok: true }; },
+        async isLoginPage() { return false; },
+        resetSessionState() {},
+      },
+      responseTimeoutMs: 500,
+    },
+  });
+  assert.equal(resEmpty200.ok, true);
+  assert.equal(resEmpty200.inventory.confirmed, true);
+  assert.equal(resEmpty200.inventory.availableRolls, 0);
+
+  // 5) consultar-papeleria HTTP 200 con totalRegistros > listado.length -> INVENTORY_INCOMPLETE_PAGINATION
+  const pPaginated = makeMockPage((p) => {
+    setTimeout(() => {
+      p.emit('response', {
+        url: () => 'https://prod-superflex-admin.codesa.com.co/api/consultar-papeleria',
+        status: () => 200,
+        json: async () => ({
+          listado: [{ unidadMedida: { nombre: 'ROLLO' }, cantidad: 10 }],
+          totalRegistros: 5,
+        }),
+      });
+    }, 5);
+  });
+  const resPaginated = await checkAvailableInventory({
+    deps: {
+      url: 'https://prod-superflex-admin.codesa.com.co/sf-admin-web-home/login',
+      workerCfg: fakeWorkerCfg,
+      trayClient: fakeTray,
+      browser: baseBrowser(pPaginated),
+      session: {
+        async ensureLoggedIn() { return { ok: true }; },
+        async isLoginPage() { return false; },
+        resetSessionState() {},
+      },
+      responseTimeoutMs: 500,
+    },
+  });
+  assert.equal(resPaginated.ok, false);
+  assert.equal(resPaginated.errorCode, 'INVENTORY_INCOMPLETE_PAGINATION');
+  assert.equal(resPaginated.inventory.confirmed, false);
+});

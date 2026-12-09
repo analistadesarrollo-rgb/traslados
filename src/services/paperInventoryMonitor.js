@@ -2,6 +2,7 @@
 
 const config = require('../config');
 const logger = require('../logger').child('paperInventoryMonitor');
+const repo = require('../database/repository');
 const superflexClient = require('./superflexClient');
 const paperAlertService = require('./paperAlertService');
 const superflexMutex = require('./superflexMutex');
@@ -17,6 +18,15 @@ let initialTimer = null;
 let pollTimer = null;
 let inFlight = false;
 let running = false;
+
+function sleepMs(ms) {
+  const wait = Math.max(0, Number(ms) || 0);
+  if (wait <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, wait);
+    if (t.unref) t.unref();
+  });
+}
 
 function resolveMonitorOptions(overrides = {}) {
   const cfg = (config.superflex && config.superflex.paperAlerts) || {};
@@ -34,6 +44,15 @@ function resolveMonitorOptions(overrides = {}) {
       overrides.initialDelayMs !== undefined
         ? Number(overrides.initialDelayMs)
         : Number(cfg.initialDelayMs || 60 * 1000),
+    lowThresholdRolls:
+      overrides.lowThresholdRolls !== undefined
+        ? Number(overrides.lowThresholdRolls)
+        : Number(cfg.lowThresholdRolls ?? 20),
+    confirmDelayMs:
+      overrides.confirmDelayMs !== undefined
+        ? Number(overrides.confirmDelayMs)
+        : Number(cfg.confirmDelayMs ?? 5000),
+    sleep: typeof overrides.sleep === 'function' ? overrides.sleep : sleepMs,
   };
 }
 
@@ -43,6 +62,7 @@ async function runCheckOnce({
   companies = ['SERVIRED', 'MULTIRED'],
   client = superflexClient,
   alertService = paperAlertService,
+  stateRepo = repo,
   options = {},
 } = {}) {
   const monOpts = resolveMonitorOptions(options);
@@ -66,24 +86,7 @@ async function runCheckOnce({
         const res = await superflexMutex.getCompanyMutex(company).runExclusive(() =>
           client.checkInventory(company)
         );
-        if (res && res.ok && res.inventory && res.inventory.confirmed === true) {
-          const evalRes = await alertService.evaluateAndNotify({
-            company,
-            availableRolls: res.inventory.availableRolls,
-            confirmed: true,
-            sendToPhone,
-            options,
-          });
-          if (evalRes && evalRes.deliveryPromise) {
-            await evalRes.deliveryPromise;
-          }
-          results.push({
-            company,
-            ok: true,
-            availableRolls: res.inventory.availableRolls,
-            alertAction: evalRes ? evalRes.action : null,
-          });
-        } else {
+        if (!(res && res.ok && res.inventory && res.inventory.confirmed === true)) {
           logger.warn('Consulta periódica de inventario sin confirmación', {
             company,
             errorCode: res && res.errorCode,
@@ -94,7 +97,92 @@ async function runCheckOnce({
             ok: false,
             errorCode: (res && res.errorCode) || 'UNCONFIRMED',
           });
+          continue;
         }
+
+        let finalRolls = Number(res.inventory.availableRolls);
+        const currentState =
+          stateRepo && typeof stateRepo.getPaperAlertState === 'function'
+            ? stateRepo.getPaperAlertState(company)
+            : null;
+        const wouldTriggerExhausted =
+          finalRolls <= 0 && (!currentState || currentState.exhausted_alert_sent !== 1);
+        const wouldTriggerLow =
+          finalRolls > 0 &&
+          finalRolls <= monOpts.lowThresholdRolls &&
+          (!currentState || currentState.low_alert_sent !== 1);
+
+        if (wouldTriggerExhausted || wouldTriggerLow) {
+          logger.info(
+            'Lectura baja o agotada detectada; ejecutando segunda verificación independiente',
+            {
+              company,
+              firstRolls: finalRolls,
+              confirmDelayMs: monOpts.confirmDelayMs,
+            }
+          );
+          await monOpts.sleep(monOpts.confirmDelayMs);
+
+          const secondRes = await superflexMutex.getCompanyMutex(company).runExclusive(() =>
+            client.checkInventory(company)
+          );
+          if (
+            !(
+              secondRes &&
+              secondRes.ok &&
+              secondRes.inventory &&
+              secondRes.inventory.confirmed === true
+            )
+          ) {
+            logger.warn(
+              'Segunda verificación de inventario falló o sin confirmación; alerta suprimida',
+              {
+                company,
+                firstRolls: finalRolls,
+                errorCode: secondRes && secondRes.errorCode,
+                error: secondRes && secondRes.error,
+              }
+            );
+            results.push({
+              company,
+              ok: false,
+              errorCode: 'RECHECK_NOT_CONFIRMED',
+              firstRolls: finalRolls,
+              alertAction: 'recheck_failed',
+            });
+            continue;
+          }
+
+          const secondRolls = Number(secondRes.inventory.availableRolls);
+          if (secondRolls !== finalRolls) {
+            logger.warn(
+              'Discrepancia detectada entre lecturas de inventario SuperFlex; usando segunda lectura confirmada',
+              {
+                company,
+                firstRolls: finalRolls,
+                secondRolls,
+              }
+            );
+          }
+          finalRolls = secondRolls;
+        }
+
+        const evalRes = await alertService.evaluateAndNotify({
+          company,
+          availableRolls: finalRolls,
+          confirmed: true,
+          sendToPhone,
+          options,
+        });
+        if (evalRes && evalRes.deliveryPromise) {
+          await evalRes.deliveryPromise;
+        }
+        results.push({
+          company,
+          ok: true,
+          availableRolls: finalRolls,
+          alertAction: evalRes ? evalRes.action : null,
+        });
       } catch (err) {
         logger.error('Error en monitoreo periódico de inventario', {
           company,

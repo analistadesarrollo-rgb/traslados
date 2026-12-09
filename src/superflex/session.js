@@ -251,7 +251,7 @@ async function ensureLoggedIn(page, opts = {}) {
     targetOrigin &&
     currentOrigin === targetOrigin;
 
-  if (sameOrigin && (await isSessionActive(page))) {
+  if (!opts.force && sameOrigin && (await isSessionActive(page))) {
     logger.info('Reutilizando sesión activa de SuperFlex', { user, url: currentUrl });
     lastSessionActive = true;
     return { ok: true, reused: true };

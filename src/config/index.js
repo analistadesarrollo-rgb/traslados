@@ -124,6 +124,7 @@ const config = {
       ]),
       countryCode: process.env.PAPER_ALERT_COUNTRY_CODE || '57',
       lowThresholdRolls: intEnv('PAPER_ALERT_LOW_THRESHOLD', 20),
+      confirmDelayMs: intEnv('PAPER_ALERT_CONFIRM_DELAY_MS', 5000),
       sendDelayMs: intEnv('PAPER_ALERT_SEND_DELAY_MS', 5000),
       maxRetries: intEnv('PAPER_ALERT_MAX_RETRIES', 3),
       retryDelayMs: intEnv('PAPER_ALERT_RETRY_DELAY_MS', 10000),

@@ -38,7 +38,7 @@ ENV CHROME_PATH=/usr/bin/chromium
 WORKDIR /app
 
 COPY package*.json ./
-RUN npm ci --omit=dev
+RUN npm ci --omit=dev --maxsockets=3 --fetch-retries=5 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=30000 --no-audit --no-fund
 
 COPY . .
 COPY --from=tray-builder /build/out /app/tray-launcher

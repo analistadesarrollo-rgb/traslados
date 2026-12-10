@@ -51,7 +51,7 @@ test('handlers ignora status@broadcast, grupos, broadcast, newsletter y mensajes
   assert.equal(repo.countTransferRequests(), 0);
 });
 
-test('handlers descarta mensaje no autorizado (hola) antes de escribir BD o responder', async () => {
+test('handlers responde aviso a número no autorizado antes de escribir en BD', async () => {
   const sent = [];
   const waClient = {
     async sendMessage(chatId, text) {
@@ -74,7 +74,9 @@ test('handlers descarta mensaje no autorizado (hola) antes de escribir BD o resp
     {}
   );
 
-  assert.equal(sent.length, 0);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].chatId, '573999999999@c.us');
+  assert.match(sent[0].text, /No estás autorizado/i);
   assert.equal(repo.countTransferRequests(), 0);
 });
 

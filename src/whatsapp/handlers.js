@@ -114,7 +114,12 @@ async function handleIncomingMessage(msg, waClient, state) {
     isLid: String(phoneNumber).includes('@lid') || chatId.includes('@lid'),
   });
 
-  // Rechazar remitentes no autorizados antes de parsear, escribir en BD o responder
+  const getActiveClient = () => {
+    const cur = typeof getCurrentClient === 'function' ? getCurrentClient() : null;
+    return cur || waClient;
+  };
+
+  // Rechazar remitentes no autorizados antes de parsear o escribir en BD
   let allowed = true;
   try {
     allowed = repo.isAllowedNumber(phoneNumber);
@@ -122,14 +127,18 @@ async function handleIncomingMessage(msg, waClient, state) {
     allowed = true;
   }
   if (!allowed) {
-    logger.warn('Mensaje ignorado de número no autorizado', { messageId, phoneNumber, chatId });
+    logger.warn('Mensaje rechazado de número no autorizado', { messageId, phoneNumber, chatId });
+    try {
+      const cli = getActiveClient();
+      if (cli) await cli.sendMessage(chatId, '⚠️ No estás autorizado para usar este bot.');
+    } catch (err) {
+      logger.error('No se pudo enviar aviso de no autorizado', {
+        messageId,
+        error: err.message,
+      });
+    }
     return;
   }
-
-  const getActiveClient = () => {
-    const cur = typeof getCurrentClient === 'function' ? getCurrentClient() : null;
-    return cur || waClient;
-  };
 
   // Nueva ruta: asignación automática de papelería en SuperFlex
   if (papeleriaValidation.isPapeleriaCommand(msg.body)) {

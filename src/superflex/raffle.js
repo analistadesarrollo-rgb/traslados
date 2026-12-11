@@ -1209,22 +1209,39 @@ async function configureMinQuantityModal(page, payload) {
     return { ok: true, alreadyConfigured: true };
   }
 
-  // Si había una fila previa de EMPRESA con otro valor (ej. 500 antiguo), eliminarla si existe botón eliminar antes de adicionar 5000
-  await page
-    .evaluate(() => {
-      const dlgs = document.querySelectorAll('.p-dialog');
-      const top = dlgs[dlgs.length - 1];
-      if (!top) return;
-      const rows = Array.from(top.querySelectorAll('table tbody tr'));
-      for (const tr of rows) {
-        if (String(tr.innerText || '').toUpperCase().includes('EMPRESA')) {
-          const delBtn = tr.querySelector('button .pi-trash, button.p-button-danger')?.closest('button');
-          if (delBtn) delBtn.click();
-        }
-      }
-    })
-    .catch(() => {});
-  await browser.waitMs(300);
+  // Si había una fila previa de EMPRESA con otro valor (ej. 500 antiguo), seleccionarla con radio y pulsar Eliminar
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const selectedStale = await page
+      .evaluate((qtyStr) => {
+        const normalize = (v) =>
+          String(v || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toUpperCase();
+        const dlgs = document.querySelectorAll('.p-dialog');
+        const top = dlgs[dlgs.length - 1];
+        if (!top) return false;
+        const rows = Array.from(top.querySelectorAll('table tbody tr'));
+        const stale = rows.find((tr) => {
+          const tds = Array.from(tr.querySelectorAll('td')).map((td) =>
+            normalize(td.innerText).replace(/[.,\s]/g, '')
+          );
+          return tds.length >= 4 && normalize(tr.innerText).includes('EMPRESA') && !tds.includes(qtyStr);
+        });
+        if (!stale) return false;
+        const radio = stale.querySelector('.p-radiobutton-box, input[type="radio"]');
+        if (!radio) return false;
+        radio.click();
+        return true;
+      }, minQtyValue)
+      .catch(() => false);
+    if (!selectedStale) break;
+    await browser.waitMs(450);
+    await clickControlByText(page, 'Eliminar', 'top-dialog').catch(() => {});
+    await browser.waitMs(450);
+  }
 
   const pickJer = await selectPrimeDropdown(page, 0, payload.jerarquiaTipo || 'Empresa', 'top-dialog');
   if (!pickJer.ok) {

@@ -439,12 +439,21 @@ async function checkExistingRaffleOnList(page, payload) {
   };
   page.on('response', onListRes);
   try {
+    const firstListPromise = page
+      .waitForResponse(
+        (res) => res.url().includes('/solicitar-rifa-tombola/listar') && res.status() < 400,
+        { timeout: 15000 }
+      )
+      .catch(() => null);
     await clickControlByText(page, sel.BUTTONS.consultar);
-    await browser.waitMs(1500);
+    await firstListPromise;
+    await browser.waitMs(800);
     await waitForSpinnersGone(page, 8000);
 
     const movedLast = await page.evaluate(() => {
-      const btn = document.querySelector('button.p-paginator-last:not([disabled])');
+      const btn = document.querySelector(
+        'button.p-paginator-last:not([disabled]):not(.p-disabled)'
+      );
       if (btn) {
         btn.click();
         return true;
@@ -452,7 +461,7 @@ async function checkExistingRaffleOnList(page, payload) {
       return false;
     });
     if (movedLast) {
-      await browser.waitMs(1800);
+      await browser.waitMs(1200);
       await waitForSpinnersGone(page, 8000);
     }
   } finally {
@@ -1234,36 +1243,50 @@ async function openPendingRaffleForEdit(page, payload) {
   if (sel.MENU.formularioUrlRe.test(page.url() || '')) {
     return { ok: true, alreadyInForm: true };
   }
-  await navigateToRafflesModule(page, sel.MENU.solicitud);
-  await checkExistingRaffleOnList(page, payload);
-  const selectedRadio = await page.evaluate((fechaTarget, nombreTarget) => {
-    const normalize = (v) =>
-      String(v || '')
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .toUpperCase();
-    const rows = Array.from(document.querySelectorAll('table tbody tr'));
-    const match =
-      rows.find((tr) => {
-        const tds = Array.from(tr.querySelectorAll('td')).map((td) => td.innerText.trim());
-        return tds[1] === fechaTarget && normalize(tds[4]) === normalize(nombreTarget) && normalize(tds[7]) === 'PENDIENTE';
-      }) ||
-      rows.find((tr) => {
+
+  const selectRadioOnCurrentPage = () =>
+    page.evaluate((fechaTarget, nombreTarget) => {
+      const normalize = (v) =>
+        String(v || '')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .toUpperCase();
+      const rows = Array.from(document.querySelectorAll('table tbody tr'));
+      const candidates = rows.filter((tr) => {
         const tds = Array.from(tr.querySelectorAll('td')).map((td) => td.innerText.trim());
         return tds[1] === fechaTarget && normalize(tds[7]) === 'PENDIENTE';
       });
-    if (!match) return false;
-    const radio =
-      match.querySelector('.p-radiobutton-box, input[type="radio"]') ||
-      match.querySelector('td');
-    if (radio) {
-      radio.click();
-      return true;
+      const exactMatches = candidates.filter((tr) => {
+        const tds = Array.from(tr.querySelectorAll('td')).map((td) => td.innerText.trim());
+        return normalize(tds[4]) === normalize(nombreTarget);
+      });
+      const pool = exactMatches.length > 0 ? exactMatches : candidates;
+      const match = pool.length > 0 ? pool[pool.length - 1] : null;
+      if (!match) return false;
+      const radio =
+        match.querySelector('.p-radiobutton-box, input[type="radio"]') ||
+        match.querySelector('td');
+      if (radio) {
+        radio.click();
+        return true;
+      }
+      return false;
+    }, payload.fechaActivacion, payload.nombre);
+
+  let selectedRadio = false;
+  if (sel.MENU.solicitudUrlRe.test(page.url() || '')) {
+    selectedRadio = await selectRadioOnCurrentPage();
+  }
+
+  if (!selectedRadio) {
+    if (!sel.MENU.solicitudUrlRe.test(page.url() || '')) {
+      await navigateToRafflesModule(page, sel.MENU.solicitud);
     }
-    return false;
-  }, payload.fechaActivacion, payload.nombre);
+    await checkExistingRaffleOnList(page, payload);
+    selectedRadio = await selectRadioOnCurrentPage();
+  }
 
   if (!selectedRadio) {
     return { ok: false, error: 'No se pudo seleccionar el registro PENDIENTE para editar.' };

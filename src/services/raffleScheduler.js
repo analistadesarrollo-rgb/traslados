@@ -23,8 +23,13 @@ async function runTickOnce({
   options = {},
 } = {}) {
   const cfg = (config && config.raffles) || {};
+  const defaultEnabled = cfg.schedulerEnabled !== false;
   const enabled =
-    options.enabled !== undefined ? Boolean(options.enabled) : cfg.schedulerEnabled !== false;
+    options.enabled !== undefined
+      ? Boolean(options.enabled)
+      : typeof stateRepo.isRaffleAutoExecutionEnabled === 'function'
+        ? stateRepo.isRaffleAutoExecutionEnabled(defaultEnabled)
+        : defaultEnabled;
   if (!enabled) {
     return { skipped: true, reason: 'disabled' };
   }

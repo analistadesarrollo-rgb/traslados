@@ -340,3 +340,70 @@ test('módulo web Loterías Rifas y Tómbolas: permisos, validaciones y persiste
   });
   assert.equal(rExecDec9.status, 400);
 });
+
+test('interruptor activar/desactivar ejecución automática diaria en BD, scheduler y API', async () => {
+  const adminHeader = 'Basic ' + Buffer.from('admin:adminpass-test').toString('base64');
+
+  // Valor por defecto antes de guardar configuración explícita
+  assert.equal(repo.isRaffleAutoExecutionEnabled(true), true);
+
+  // Al desactivar en BD, runTickOnce omite con reason: disabled
+  repo.setAppSetting('raffle_auto_enabled', '0', 'admin');
+  assert.equal(repo.isRaffleAutoExecutionEnabled(true), false);
+
+  let serviceCalls = 0;
+  const fakeService = {
+    async executeForDate({ companies }) {
+      serviceCalls += 1;
+      return { ok: true, results: companies.map((c) => ({ ok: true, company: c })) };
+    },
+  };
+  const runTime = new Date('2026-12-12T11:00:00Z'); // 06:00 COT
+
+  const skippedRes = await raffleScheduler.runTickOnce({
+    now: runTime,
+    service: fakeService,
+    options: { schedulerTime: '05:00', minAllowedDate: '2026-12-10' },
+  });
+  assert.equal(skippedRes.skipped, true);
+  assert.equal(skippedRes.reason, 'disabled');
+  assert.equal(serviceCalls, 0);
+
+  // API PUT /api/raffles/settings valida booleano y permite reactivar
+  const rBad = await dispatch(app, 'PUT', '/api/raffles/settings', {
+    headers: { authorization: adminHeader },
+    rawBody: { autoEnabled: 'no' },
+  });
+  assert.equal(rBad.status, 400);
+
+  const rEnable = await dispatch(app, 'PUT', '/api/raffles/settings', {
+    headers: { authorization: adminHeader },
+    rawBody: { autoEnabled: true },
+  });
+  assert.equal(rEnable.status, 200);
+  assert.equal(rEnable.body.autoEnabled, true);
+
+  const rGet = await dispatch(app, 'GET', '/api/raffles/settings', {
+    headers: { authorization: adminHeader },
+  });
+  assert.equal(rGet.status, 200);
+  assert.equal(rGet.body.autoEnabled, true);
+  assert.equal(rGet.body.updatedBy, 'admin');
+
+  const executedRes = await raffleScheduler.runTickOnce({
+    now: runTime,
+    service: fakeService,
+    options: { schedulerTime: '05:00', minAllowedDate: '2026-12-10' },
+  });
+  assert.equal(executedRes.skipped, false);
+  assert.equal(serviceCalls, 1);
+
+  // Desactivar vía API y confirmar estado persistido
+  const rDisable = await dispatch(app, 'PUT', '/api/raffles/settings', {
+    headers: { authorization: adminHeader },
+    rawBody: { autoEnabled: false },
+  });
+  assert.equal(rDisable.status, 200);
+  assert.equal(rDisable.body.autoEnabled, false);
+  assert.equal(repo.isRaffleAutoExecutionEnabled(true), false);
+});

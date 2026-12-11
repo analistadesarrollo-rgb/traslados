@@ -1,5 +1,6 @@
 'use strict';
 
+const config = require('../config');
 const repo = require('../database/repository');
 const logger = require('../logger').child('rafflesController');
 const colombiaHolidays = require('../services/colombiaHolidays');
@@ -125,9 +126,49 @@ async function executeRaffles(req, res) {
   return res.status(out.ok ? 200 : 207).json(out);
 }
 
+function getSettings(req, res) {
+  const cfg = (config && config.raffles) || {};
+  const defaultEnabled = cfg.schedulerEnabled !== false;
+  const row = repo.getAppSetting('raffle_auto_enabled');
+  const autoEnabled = repo.isRaffleAutoExecutionEnabled(defaultEnabled);
+  res.json({
+    autoEnabled,
+    schedulerTime: cfg.schedulerTime || '05:00',
+    updatedBy: row ? row.updated_by : null,
+    updatedAt: row ? row.updated_at : null,
+  });
+}
+
+function updateSettings(req, res) {
+  const body = req.body || {};
+  if (typeof body.autoEnabled !== 'boolean') {
+    return res.status(400).json({ error: 'El campo autoEnabled debe ser booleano.' });
+  }
+  const cfg = (config && config.raffles) || {};
+  const actor = (req.auth && req.auth.username) || 'admin';
+  const saved = repo.setAppSetting('raffle_auto_enabled', body.autoEnabled ? '1' : '0', actor);
+  const autoEnabled = body.autoEnabled;
+  logger.info('Estado de ejecución automática de rifas actualizado', {
+    autoEnabled,
+    actor,
+  });
+  return res.json({
+    ok: true,
+    autoEnabled,
+    schedulerTime: cfg.schedulerTime || '05:00',
+    updatedBy: saved ? saved.updated_by : actor,
+    updatedAt: saved ? saved.updated_at : null,
+    message: autoEnabled
+      ? 'Ejecución automática diaria de rifas ACTIVADA.'
+      : 'Ejecución automática diaria de rifas DESACTIVADA.',
+  });
+}
+
 module.exports = {
   listLotteries,
   updateLottery,
+  getSettings,
+  updateSettings,
   listExecutions,
   executeRaffles,
 };

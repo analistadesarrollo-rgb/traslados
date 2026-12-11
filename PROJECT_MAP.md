@@ -85,7 +85,7 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 | `src/index.js` | Orquesta modos, migraciones, mantenimiento, señales de apagado. |
 | `src/app.js` | Express, cookies seguras, rate limit login, CSRF Origin/Referer, rutas de páginas. |
 | `src/config/index.js` | Config central desde `process.env` (defaults incluidos). |
-| `src/database/migrations.js` | Esquema versionado (v1–v9). |
+| `src/database/migrations.js` | Esquema versionado (v1–v10). |
 | `src/database/repository.js` | Toda la capa SQL (cola, solicitudes, usuarios, schedules, alertas). |
 | `src/services/transferService.js` | Parsea/valida `TRASLADO`, registra, encola, respuestas. |
 | `src/services/validation.js` | Parser y validación de comandos de traslado. |
@@ -128,7 +128,7 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 
 - El frontend es HTML/CSS/JS embebido (`src/views/index.js`) servido por Express; `public/picker.js` para selección de fecha/hora.
 - Páginas: `/`, `/dashboard`, `/history`, `/history/:id`, `/numbers`, `/users`, `/superflex`, `/rifas-loterias`, `/schedules`, `/schedules/new`, `/login`, `/logout`.
-- API REST (`/api`): `me`, `dashboard`, `history`, `history/:id`, `qr`, `allowed-numbers` (CRUD), `users` (CRUD), `superflex/macs`, `papeleria`, `password-resets`, `paper-alerts`, `pos-resources`, `raffles/lotteries`, `raffles/executions`, `raffles/execute`, `schedules` (CRUD + cancel), `health` (público).
+- API REST (`/api`): `me`, `dashboard`, `history`, `history/:id`, `qr`, `allowed-numbers` (CRUD), `users` (CRUD), `superflex/macs`, `papeleria`, `password-resets`, `paper-alerts`, `pos-resources`, `raffles/lotteries`, `raffles/settings`, `raffles/executions`, `raffles/execute`, `schedules` (CRUD + cancel), `health` (público).
 - Autenticación API: cookie de sesión o Basic Auth; mutaciones `/api/*` validan Origin/Referer.
 
 ## 8. Base de datos (SQLite) — entidades principales
@@ -144,6 +144,7 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 - `password_reset_requests` — reinicios de contraseña.
 - `paper_inventory_alert_state` / `paper_inventory_alert_logs` — estado e historial de alertas de inventario.
 - `raffle_lottery_config` / `raffle_executions` — configuración de loterías por día/festivo y registro de creación/aprobación de rifas en SuperFlex.
+- `app_settings` — parámetros globales del panel (ej. activar/desactivar ejecución automática diaria de rifas `raffle_auto_enabled`).
 - `pos_resource_requests` — trazabilidad de cambios Módem/Radio en `MF-URL-PRINCIPAL` por Punto de Venta.
 
 Sin credenciales en la BD; datos sensibles solo vía entorno.

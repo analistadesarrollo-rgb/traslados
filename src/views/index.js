@@ -1033,6 +1033,18 @@ function renderRaffleLotteries(auth) {
   </div>
 
   <div class="section">
+    <h2>Ejecución automática diaria</h2>
+    <div id="rl-auto-msg" class="msg"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap">
+      <div>
+        <div style="margin-bottom:4px">Estado: <span id="rl-auto-badge" class="badge-s">Cargando...</span></div>
+        <div class="muted" id="rl-auto-info">Consultando configuración de creación automática diaria...</div>
+      </div>
+      <button type="button" id="rl-auto-toggle" class="btn secondary" disabled>Cargando...</button>
+    </div>
+  </div>
+
+  <div class="section">
     <h2>Configuración de loterías por día y festivos</h2>
     <p class="muted" style="margin-top:0">Si la fecha corresponde a un festivo oficial en Colombia, el sistema aplica automáticamente la lotería configurada en <strong>Festivos</strong> con prioridad sobre el día de la semana.</p>
     <div id="rl-msg" class="msg"></div>
@@ -1124,6 +1136,44 @@ function renderRaffleLotteries(auth) {
     el.className = 'msg ' + (ok ? 'ok' : 'err');
   }
   let lotteriesCache = [];
+  let raffleAutoEnabled = null;
+
+  function renderAutoSettings(d){
+    raffleAutoEnabled = Boolean(d && d.autoEnabled);
+    const badge = document.getElementById('rl-auto-badge');
+    const info = document.getElementById('rl-auto-info');
+    const btn = document.getElementById('rl-auto-toggle');
+    if(badge){
+      badge.className = raffleAutoEnabled ? 'badge-o' : 'badge-f';
+      badge.textContent = raffleAutoEnabled ? 'Activa' : 'Desactivada';
+    }
+    if(info){
+      const sched = esc((d && d.schedulerTime) || '05:00');
+      const upd = d && d.updatedAt
+        ? (' · Último cambio: ' + esc(String(d.updatedAt).replace('T', ' ')) + (d.updatedBy ? (' por ' + esc(d.updatedBy)) : ''))
+        : '';
+      info.innerHTML = raffleAutoEnabled
+        ? ('La creación y aprobación automática diaria se ejecutará todos los días a las <strong>' + sched + '</strong> (hora Colombia).' + upd)
+        : ('La ejecución automática diaria (' + sched + ' hora Colombia) se encuentra pausada hasta reactivarla.' + upd);
+    }
+    if(btn){
+      btn.disabled = false;
+      btn.className = raffleAutoEnabled ? 'btn danger' : 'btn';
+      btn.textContent = raffleAutoEnabled ? 'Desactivar ejecución automática' : 'Activar ejecución automática';
+    }
+  }
+
+  async function loadRaffleSettings(){
+    try{
+      const r = await fetch('/api/raffles/settings');
+      if(!r.ok) throw new Error('HTTP ' + r.status);
+      const d = await r.json();
+      renderAutoSettings(d);
+    }catch(e){
+      const info = document.getElementById('rl-auto-info');
+      if(info) info.textContent = 'Error cargando estado: ' + e.message;
+    }
+  }
 
   function openLotteryEdit(dayKey){
     const item = lotteriesCache.find(x => x.day_key === dayKey);
@@ -1292,6 +1342,33 @@ function renderRaffleLotteries(auth) {
     }
   });
 
+  document.getElementById('rl-auto-toggle').addEventListener('click', async () => {
+    if(raffleAutoEnabled === null) return;
+    const btn = document.getElementById('rl-auto-toggle');
+    const nextState = !raffleAutoEnabled;
+    btn.disabled = true;
+    btn.textContent = nextState ? 'Activando...' : 'Desactivando...';
+    try{
+      const r = await fetch('/api/raffles/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ autoEnabled: nextState })
+      });
+      const d = await r.json().catch(() => ({}));
+      if(!r.ok){
+        showMsg('rl-auto-msg', d.error || ('Error HTTP ' + r.status), false);
+        await loadRaffleSettings();
+        return;
+      }
+      renderAutoSettings(d);
+      showMsg('rl-auto-msg', d.message || 'Estado actualizado correctamente.', true);
+    }catch(e){
+      showMsg('rl-auto-msg', 'Error actualizando estado: ' + e.message, false);
+      await loadRaffleSettings();
+    }
+  });
+
+  loadRaffleSettings();
   loadLotteries();
   loadExecutions();
   setInterval(loadExecutions, 15000);

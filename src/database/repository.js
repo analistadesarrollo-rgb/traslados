@@ -1803,6 +1803,40 @@ function runInTx(fn) {
   return runInImmediateTx(getDb(), fn);
 }
 
+// ---------------------------------------------------------------------
+// APP SETTINGS (parámetros persistentes del panel administrativo)
+// ---------------------------------------------------------------------
+
+function getAppSetting(key) {
+  const db = getDb();
+  const k = String(key || '').trim();
+  if (!k) return null;
+  return db.prepare('SELECT * FROM app_settings WHERE key = ?').get(k) || null;
+}
+
+function setAppSetting(key, value, updatedBy = null) {
+  const db = getDb();
+  const k = String(key || '').trim();
+  if (!k) throw new Error('La clave de configuración no puede estar vacía.');
+  const now = nowLocal();
+  db.prepare(
+    `INSERT INTO app_settings (key, value, updated_by, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET
+       value = excluded.value,
+       updated_by = excluded.updated_by,
+       updated_at = excluded.updated_at`
+  ).run(k, String(value), updatedBy || null, now);
+  return getAppSetting(k);
+}
+
+function isRaffleAutoExecutionEnabled(defaultValue = true) {
+  const row = getAppSetting('raffle_auto_enabled');
+  if (!row) return Boolean(defaultValue);
+  const v = String(row.value || '').trim().toLowerCase();
+  return v === '1' || v === 'true';
+}
+
 module.exports = {
   runInTx,
   // transfer_requests
@@ -1899,4 +1933,8 @@ module.exports = {
   listPosResourceRequests,
   countPosResourceRequests,
   recoverStalePosResourceRequests,
+  // app_settings
+  getAppSetting,
+  setAppSetting,
+  isRaffleAutoExecutionEnabled,
 };

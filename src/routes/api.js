@@ -91,6 +91,8 @@ router.get('/pos-resources', requireAuth, requireRole('admin'), superflexControl
 // Loterías, Rifas y Tómbolas (solo admin)
 router.get('/raffles/lotteries', requireAuth, requireRole('admin'), rafflesController.listLotteries);
 router.put('/raffles/lotteries/:dayKey', requireAuth, requireRole('admin'), rafflesController.updateLottery);
+router.get('/raffles/settings', requireAuth, requireRole('admin'), rafflesController.getSettings);
+router.put('/raffles/settings', requireAuth, requireRole('admin'), rafflesController.updateSettings);
 router.get('/raffles/executions', requireAuth, requireRole('admin'), rafflesController.listExecutions);
 router.post('/raffles/execute', requireAuth, requireRole('admin'), rafflesController.executeRaffles);
 

@@ -1,0 +1,404 @@
+'use strict';
+
+process.env.DB_FILE = ':memory:';
+process.env.ADMIN_USER = 'admin';
+process.env.ADMIN_PASSWORD = 'adminpass-test';
+
+const { test, before, after, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+
+const { migrate } = require('../src/database/migrations');
+const { getDb, closeDb } = require('../src/database');
+const repo = require('../src/database/repository');
+const validation = require('../src/services/posResourceValidation');
+const posResourceService = require('../src/services/posResourceService');
+const { handleIncomingMessage } = require('../src/whatsapp/handlers');
+const { createWorkerApp } = require('../src/superflex/workerServer');
+const { findPrincipalRow, samePosPrefix } = require('../src/superflex/posResource');
+
+before(() => {
+  migrate();
+});
+
+beforeEach(() => {
+  const db = getDb();
+  db.exec('DELETE FROM pos_resource_requests');
+  db.exec('DELETE FROM activity_logs');
+  db.exec('DELETE FROM job_queue');
+  db.exec('DELETE FROM transfer_requests');
+  db.exec('DELETE FROM allowed_numbers');
+  posResourceService._activePosKeys.clear();
+});
+
+after(() => {
+  closeDb();
+});
+
+test('parsePosResourceCommand valida cambio a modem / radio y rechaza ambiguos', () => {
+  assert.equal(validation.isPosResourceCommand('cambio a modem\n17445'), true);
+  assert.equal(validation.isPosResourceCommand('CAMBIO A MÓDEM 17445'), true);
+  assert.equal(validation.isPosResourceCommand('cambio a radio\n19996'), true);
+  assert.equal(validation.isPosResourceCommand('TRASLADO\n12345\nSUR'), false);
+
+  const m1 = validation.parsePosResourceCommand('cambio a modem\n\n  17445  ');
+  assert.deepEqual(m1, { ok: true, operation: 'MODEM', posId: '17445' });
+
+  const m2 = validation.parsePosResourceCommand('CAMBIO A MÓDEM\nPDV: 19996');
+  assert.deepEqual(m2, { ok: true, operation: 'MODEM', posId: '19996' });
+
+  const r1 = validation.parsePosResourceCommand('  Cambio a Radio  \n 17445. ');
+  assert.deepEqual(r1, { ok: true, operation: 'RADIO', posId: '17445' });
+
+  assert.equal(validation.parsePosResourceCommand('cambio a modem').ok, false);
+  assert.equal(validation.parsePosResourceCommand('cambio a radio\nabc').ok, false);
+  assert.equal(validation.parsePosResourceCommand('cambio a modem\n0').ok, false);
+  assert.equal(validation.parsePosResourceCommand('cambio a modem 17445 urgente').ok, false);
+});
+
+test('validateTiAuthorization exige token independiente TI y empresa única', () => {
+  assert.deepEqual(
+    validation.validateTiAuthorization({ label: 'Brayan Rojas - SERVIRED TI' }),
+    { ok: true, company: 'SERVIRED', label: 'Brayan Rojas - SERVIRED TI' }
+  );
+  assert.deepEqual(
+    validation.validateTiAuthorization({ label: 'Cebastian - MULTIRED TI' }),
+    { ok: true, company: 'MULTIRED', label: 'Cebastian - MULTIRED TI' }
+  );
+  assert.deepEqual(
+    validation.validateTiAuthorization({ label: 'TI SERVIRED - Soporte' }),
+    { ok: true, company: 'SERVIRED', label: 'TI SERVIRED - Soporte' }
+  );
+
+  // "MULTIRED" y "MARTINES" contienen "TI" como subcadena: no debe hacer falso positivo
+  const noTiMultired = validation.validateTiAuthorization({ label: 'CEBASTIAN PONTON - MULTIRED' });
+  assert.equal(noTiMultired.ok, false);
+  assert.equal(noTiMultired.reason, 'missing_ti');
+
+  const noTiMartines = validation.validateTiAuthorization({ label: 'Julian Martines - SERVIRED' });
+  assert.equal(noTiMartines.ok, false);
+  assert.equal(noTiMartines.reason, 'missing_ti');
+
+  const noCompany = validation.validateTiAuthorization({ label: 'Soporte TI' });
+  assert.equal(noCompany.ok, false);
+  assert.equal(noCompany.reason, 'missing_company');
+
+  const ambiguous = validation.validateTiAuthorization({ label: 'Soporte TI - SERVIRED - MULTIRED' });
+  assert.equal(ambiguous.ok, false);
+  assert.equal(ambiguous.reason, 'ambiguous_company');
+
+  const empty = validation.validateTiAuthorization({ label: '' });
+  assert.equal(empty.ok, false);
+  assert.equal(empty.reason, 'missing_label');
+});
+
+test('computeTargetAccessUrl maneja SERVIRED (:44332) y MULTIRED (:44330) sin duplicar puertos', () => {
+  const base = 'https://prod-superflex-pos.codesa.com.co';
+
+  const srModem = validation.computeTargetAccessUrl(base, 'SERVIRED', 'MODEM');
+  assert.deepEqual(srModem, {
+    ok: true,
+    previousUrl: base,
+    targetUrl: `${base}:44332`,
+    alreadyConfigured: false,
+    port: '44332',
+  });
+
+  const srModemDup = validation.computeTargetAccessUrl(`${base}:44332`, 'SERVIRED', 'MODEM');
+  assert.equal(srModemDup.ok, true);
+  assert.equal(srModemDup.alreadyConfigured, true);
+  assert.equal(srModemDup.targetUrl, `${base}:44332`);
+
+  const mrModem = validation.computeTargetAccessUrl(base, 'MULTIRED', 'MODEM');
+  assert.equal(mrModem.ok, true);
+  assert.equal(mrModem.targetUrl, `${base}:44330`);
+
+  const srRadio = validation.computeTargetAccessUrl(`${base}:44332`, 'SERVIRED', 'RADIO');
+  assert.equal(srRadio.ok, true);
+  assert.equal(srRadio.alreadyConfigured, false);
+  assert.equal(srRadio.targetUrl, base);
+
+  const mrRadioDup = validation.computeTargetAccessUrl(base, 'MULTIRED', 'RADIO');
+  assert.equal(mrRadioDup.ok, true);
+  assert.equal(mrRadioDup.alreadyConfigured, true);
+  assert.equal(mrRadioDup.targetUrl, base);
+
+  const wrongPort = validation.computeTargetAccessUrl(`${base}:44330`, 'SERVIRED', 'RADIO');
+  assert.equal(wrongPort.ok, false);
+  assert.equal(wrongPort.errorCode, 'UNEXPECTED_URL');
+
+  const otherUrl = validation.computeTargetAccessUrl(`${base}:30575`, 'SERVIRED', 'MODEM');
+  assert.equal(otherUrl.ok, false);
+  assert.equal(otherUrl.errorCode, 'UNEXPECTED_URL');
+});
+
+test('findPrincipalRow selecciona únicamente MF-URL-PRINCIPAL del POS exacto', () => {
+  assert.equal(samePosPrefix('17445-LA HACIENDA', '17445'), true);
+  assert.equal(samePosPrefix('174450-OTRO', '17445'), false);
+
+  const rows = [
+    { i: 0, hasRadio: true, cells: ['', '17445-LA HACIENDA', 'MF-URL-SECUNDARIA', 'https://x:30575'] },
+    { i: 1, hasRadio: true, cells: ['', '17445-LA HACIENDA', 'MF-URL-PRINCIPAL', 'https://prod-superflex-pos.codesa.com.co'] },
+  ];
+  const hit = findPrincipalRow(rows, '17445');
+  assert.equal(hit.i, 1);
+  assert.equal(findPrincipalRow(rows, '1744'), undefined);
+});
+
+test('posResourceService rechaza no autorizados, sin TI y empresa ambigua sin tocar SuperFlex', async () => {
+  let called = 0;
+  const mockClient = {
+    async changePosResource() {
+      called += 1;
+      return { ok: true };
+    },
+  };
+
+  // 1) Número no autorizado
+  const unauth = await posResourceService.handleIncoming({
+    messageId: 'POS-UNAUTH',
+    phoneNumber: '573999999999',
+    chatId: '573999999999@c.us',
+    rawMessage: 'cambio a modem\n17445',
+    client: mockClient,
+  });
+  assert.equal(unauth.type, 'unauthorized');
+  assert.equal(called, 0);
+
+  // 2) Autorizado pero sin TI (aunque diga MULTIRED y apellido Martines)
+  repo.addAllowedNumber('3001112233', 'Julian Martines - MULTIRED');
+  const noTi = await posResourceService.handleIncoming({
+    messageId: 'POS-NOTI',
+    phoneNumber: '573001112233',
+    chatId: '573001112233@c.us',
+    rawMessage: 'cambio a modem\n17445',
+    client: mockClient,
+  });
+  assert.equal(noTi.type, 'ti-unauthorized');
+  assert.equal(called, 0);
+  const recNoTi = repo.findPosResourceRequestByMessageId('POS-NOTI');
+  assert.equal(recNoTi.error_code, 'TI_AUTHORIZATION_REQUIRED');
+
+  // 3) Autorizado con TI pero ambas empresas (ambiguo)
+  repo.addAllowedNumber('3004445566', 'Admin TI - SERVIRED - MULTIRED');
+  const ambig = await posResourceService.handleIncoming({
+    messageId: 'POS-AMBIG',
+    phoneNumber: '573004445566',
+    chatId: '573004445566@c.us',
+    rawMessage: 'cambio a radio\n17445',
+    client: mockClient,
+  });
+  assert.equal(ambig.type, 'ti-unauthorized');
+  assert.equal(called, 0);
+  assert.equal(repo.findPosResourceRequestByMessageId('POS-AMBIG').error_code, 'AMBIGUOUS_COMPANY');
+});
+
+test('posResourceService ejecuta cambio SERVIRED/MULTIRED, audita en BD, evita duplicados y concurrencia', async () => {
+  repo.addAllowedNumber('3152859925', 'Brayan Rojas - SERVIRED TI');
+  repo.addAllowedNumber('3189476198', 'Cebastian - MULTIRED TI');
+
+  const sentReplies = [];
+  let releaseBlocker;
+  const blockerPromise = new Promise((r) => {
+    releaseBlocker = r;
+  });
+
+  const clientCalls = [];
+  const mockClient = {
+    async changePosResource(company, payload) {
+      clientCalls.push({ company, ...payload });
+      if (payload.messageId === 'POS-SR-1') {
+        await blockerPromise;
+        return {
+          ok: true,
+          alreadyConfigured: false,
+          company: 'SERVIRED',
+          posId: payload.posId,
+          operation: payload.operation,
+          previousUrl: 'https://prod-superflex-pos.codesa.com.co',
+          newUrl: 'https://prod-superflex-pos.codesa.com.co:44332',
+          firstSaveStatus: 'CLICKED',
+          confirmSaveStatus: 'HTTP_200',
+        };
+      }
+      return {
+        ok: true,
+        alreadyConfigured: false,
+        company,
+        posId: payload.posId,
+        operation: payload.operation,
+        previousUrl: 'https://prod-superflex-pos.codesa.com.co:44330',
+        newUrl: 'https://prod-superflex-pos.codesa.com.co',
+        firstSaveStatus: 'CLICKED',
+        confirmSaveStatus: 'HTTP_200',
+      };
+    },
+  };
+
+  const first = await posResourceService.handleIncoming({
+    messageId: 'POS-SR-1',
+    phoneNumber: '573152859925',
+    chatId: '573152859925@c.us',
+    rawMessage: 'cambio a modem\n17445',
+    client: mockClient,
+    sendReply: async (t) => sentReplies.push(t),
+  });
+  assert.equal(first.type, 'processing');
+  assert.match(first.text, /MÓDEM/);
+  assert.match(first.text, /SERVIRED/);
+  assert.match(first.text, /17445/);
+
+  // Solicitud concurrente para el mismo PDV mientras el primero sigue en vuelo
+  const concurrent = await posResourceService.handleIncoming({
+    messageId: 'POS-SR-CONC',
+    phoneNumber: '573152859925',
+    chatId: '573152859925@c.us',
+    rawMessage: 'cambio a radio\n17445',
+    client: mockClient,
+  });
+  assert.equal(concurrent.type, 'concurrent-rejected');
+
+  releaseBlocker();
+  await first.completionPromise;
+
+  const savedSr = repo.findPosResourceRequestByMessageId('POS-SR-1');
+  assert.equal(savedSr.status, 'SUCCESS');
+  assert.equal(savedSr.company, 'SERVIRED');
+  assert.equal(savedSr.operation, 'MODEM');
+  assert.equal(savedSr.pos_id, '17445');
+  assert.equal(savedSr.new_url, 'https://prod-superflex-pos.codesa.com.co:44332');
+  assert.equal(savedSr.confirm_save_status, 'HTTP_200');
+  assert.equal(sentReplies.length, 1);
+  assert.match(sentReplies[0], /Cambio a MÓDEM realizado correctamente/);
+
+  // Idempotencia por messageId
+  const dup = await posResourceService.handleIncoming({
+    messageId: 'POS-SR-1',
+    phoneNumber: '573152859925',
+    chatId: '573152859925@c.us',
+    rawMessage: 'cambio a modem\n17445',
+    client: mockClient,
+  });
+  assert.equal(dup.type, 'duplicate-success');
+
+  // MULTIRED radio
+  const mrRes = await posResourceService.handleIncoming({
+    messageId: 'POS-MR-1',
+    phoneNumber: '573189476198',
+    chatId: '573189476198@c.us',
+    rawMessage: 'cambio a radio\n19996',
+    client: mockClient,
+    sendReply: async (t) => sentReplies.push(t),
+  });
+  assert.equal(mrRes.type, 'processing');
+  await mrRes.completionPromise;
+
+  const savedMr = repo.findPosResourceRequestByMessageId('POS-MR-1');
+  assert.equal(savedMr.status, 'SUCCESS');
+  assert.equal(savedMr.company, 'MULTIRED');
+  assert.equal(savedMr.operation, 'RADIO');
+  assert.equal(savedMr.new_url, 'https://prod-superflex-pos.codesa.com.co');
+  assert.equal(clientCalls.length, 2);
+});
+
+test('handlers enruta cambio a modem/radio y mantiene TRASLADO funcionando normal', async () => {
+  repo.addAllowedNumber('3007778899', 'Operador Normal - SERVIRED');
+  const sent = [];
+  const waClient = {
+    async sendMessage(chatId, text) {
+      sent.push({ chatId, text });
+    },
+  };
+
+  // Usuario sin TI envía cambio a modem -> rechazado sin tocar SuperFlex
+  await handleIncomingMessage(
+    {
+      fromMe: false,
+      from: '573007778899@c.us',
+      type: 'chat',
+      body: 'cambio a modem\n17445',
+      id: { id: 'H-POS-NOTI' },
+      async getContact() {
+        return { number: '573007778899', id: { _serialized: '573007778899@c.us' } };
+      },
+    },
+    waClient,
+    {}
+  );
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /No estás habilitado/);
+
+  // Usuario normal sigue pudiendo encolar TRASLADO sin alteración
+  await handleIncomingMessage(
+    {
+      fromMe: false,
+      from: '573007778899@c.us',
+      type: 'chat',
+      body: 'TRASLADO\n12345678\nNORTE',
+      id: { id: 'H-TR-1' },
+      async getContact() {
+        return { number: '573007778899', id: { _serialized: '573007778899@c.us' } };
+      },
+    },
+    waClient,
+    {}
+  );
+  assert.equal(repo.countTransferRequests(), 1);
+});
+
+test('workerServer expone POST /pos-resource/change protegido por x-internal-token', async () => {
+  let receivedOpts = null;
+  const app = createWorkerApp({
+    company: 'SERVIRED',
+    internalToken: 'tok-pos-test',
+    posResourceExecutor: async (opts) => {
+      receivedOpts = opts;
+      return {
+        ok: true,
+        company: 'SERVIRED',
+        posId: opts.posId,
+        operation: opts.operation,
+        previousUrl: 'https://prod-superflex-pos.codesa.com.co',
+        newUrl: 'https://prod-superflex-pos.codesa.com.co:44332',
+      };
+    },
+  });
+
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    const rUnauth = await fetch(`http://127.0.0.1:${port}/pos-resource/change`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ posId: '17445', operation: 'MODEM' }),
+    });
+    assert.equal(rUnauth.status, 401);
+
+    const rBad = await fetch(`http://127.0.0.1:${port}/pos-resource/change`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-internal-token': 'tok-pos-test',
+      },
+      body: JSON.stringify({ posId: 'abc', operation: 'MODEM' }),
+    });
+    assert.equal(rBad.status, 400);
+
+    const rOk = await fetch(`http://127.0.0.1:${port}/pos-resource/change`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-internal-token': 'tok-pos-test',
+      },
+      body: JSON.stringify({ posId: '17445', operation: 'MODEM', messageId: 'W-POS-1' }),
+    });
+    assert.equal(rOk.status, 200);
+    const json = await rOk.json();
+    assert.equal(json.ok, true);
+    assert.equal(receivedOpts.posId, '17445');
+    assert.equal(receivedOpts.operation, 'MODEM');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

@@ -56,7 +56,9 @@ src/
 │   ├── index.js             # lectura central de variables de entorno
 │   ├── selectors.js         # selectores BusinessNET (JSF/PrimeFaces)
 │   ├── superflexSelectors.js
-│   └── superflexSecuritySelectors.js
+│   ├── superflexSecuritySelectors.js
+│   ├── superflexRaffleSelectors.js
+│   └── superflexPosSelectors.js
 ├── database/                # index (conexión), migrations, migrate, repository
 ├── auth/index.js            # sesiones HMAC, scrypt, usuarios
 ├── services/                # lógica de negocio (ver §6)
@@ -83,7 +85,7 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 | `src/index.js` | Orquesta modos, migraciones, mantenimiento, señales de apagado. |
 | `src/app.js` | Express, cookies seguras, rate limit login, CSRF Origin/Referer, rutas de páginas. |
 | `src/config/index.js` | Config central desde `process.env` (defaults incluidos). |
-| `src/database/migrations.js` | Esquema versionado (v1–v7). |
+| `src/database/migrations.js` | Esquema versionado (v1–v9). |
 | `src/database/repository.js` | Toda la capa SQL (cola, solicitudes, usuarios, schedules, alertas). |
 | `src/services/transferService.js` | Parsea/valida `TRASLADO`, registra, encola, respuestas. |
 | `src/services/validation.js` | Parser y validación de comandos de traslado. |
@@ -91,7 +93,11 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 | `src/services/papeleriaValidation.js` | Parser de `ASIGNAR PAPELERIA`. |
 | `src/services/passwordResetService.js` | Orquesta `REINICIAR USUARIO`. |
 | `src/services/passwordResetValidation.js` | Parser de reinicio de contraseña. |
-| `src/services/superflexClient.js` | Cliente HTTP a workers SuperFlex (`/assign`, `/reset-password`, `/mac`). |
+| `src/services/posResourceService.js` | Orquesta cambios Módem/Radio en Recursos POS (solo etiquetas `TI`). |
+| `src/services/posResourceValidation.js` | Parser, validación `\bTI\b` + empresa única y cálculo de URL con puerto. |
+| `src/services/raffleService.js` | Orquesta rifas diarias/festivos en SuperFlex. |
+| `src/services/raffleScheduler.js` | Planificador diario automático de rifas (`05:00` COT). |
+| `src/services/superflexClient.js` | Cliente HTTP a workers SuperFlex (`/assign`, `/reset-password`, `/raffle/create-and-approve`, `/pos-resource/change`, `/mac`). |
 | `src/services/superflexMutex.js` | Mutex por empresa (serializa operaciones). |
 | `src/services/paperAlertService.js` | Alertas LOW/EXHAUSTED de inventario por WhatsApp. |
 | `src/services/scheduleService.js` | Reglas de programaciones (validación/CRUD). |
@@ -99,7 +105,7 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 | `src/scheduler/index.js` | Despacha programaciones vencidas y sincroniza estados. |
 | `src/automation/index.js` | Orquesta el traslado completo en BusinessNET. |
 | `src/automation/shifts.js` | Buscar/cerrar/crear/verificar turnos. |
-| `src/superflex/workerServer.js` | HTTP interno por empresa (health/mac/assign/reset-password). |
+| `src/superflex/workerServer.js` | HTTP interno por empresa (`health`, `mac`, `assign`, `reset-password`, `raffle`, `pos-resource`). |
 | `src/superflex/entrypoint.sh` | Arranca tray Java headless + worker Node. |
 | `src/whatsapp/handlers.js` | Enruta mensajes: papelería, reset, traslado; filtra autorizados. |
 | `src/whatsapp/client.js` | Conexión WhatsApp, QR, envío. |
@@ -113,6 +119,7 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 - **Programaciones:** tabla `schedules`; el scheduler encola y sincroniza; estados `SCHEDULED/QUEUED/PROCESSING/SUCCESS/FAILED/CANCELLED`.
 - **Papelería:** comandos `ASIGNAR PAPELERIA <DOC>`; empresa por etiqueta/contacto; cantidad configurable; alertas de inventario (`LOW_INVENTORY` <= 20 rollos, `EXHAUSTED` = 0).
 - **Reset de contraseña:** comando `REINICIAR USUARIO <DOC>` en SuperFlex Security.
+- **Recursos POS (Módem / Radio):** comandos `cambio a modem <POS_ID>` y `cambio a radio <POS_ID>` vía WhatsApp habilitados únicamente para números autorizados con token `TI` y empresa única en su etiqueta (`SERVIRED TI` puerto `:44332`, `MULTIRED TI` puerto `:44330`); modifica exclusivamente `MF-URL-PRINCIPAL` en Administración → Recursos POS con doble guardado y verificación posterior.
 - **Panel admin:** dashboard, historial/detalle, números autorizados, usuarios, programaciones, SuperFlex (MACs, historial papelería/resets/alertas).
 - **Seguridad:** roles `admin`/`scheduler`; contraseñas `scrypt`+salt; `token_version` invalida sesiones; rate limit y CSRF.
 - **Resiliencia:** caché de idempotencia (10 min) por `messageId`, timeout por job, recuperación de solicitudes huérfanas al arrancar, rotación de logs (30 días), limpieza de screenshots.
@@ -137,6 +144,7 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 - `password_reset_requests` — reinicios de contraseña.
 - `paper_inventory_alert_state` / `paper_inventory_alert_logs` — estado e historial de alertas de inventario.
 - `raffle_lottery_config` / `raffle_executions` — configuración de loterías por día/festivo y registro de creación/aprobación de rifas en SuperFlex.
+- `pos_resource_requests` — trazabilidad de cambios Módem/Radio en `MF-URL-PRINCIPAL` por Punto de Venta.
 
 Sin credenciales en la BD; datos sensibles solo vía entorno.
 

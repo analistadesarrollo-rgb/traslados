@@ -5,6 +5,8 @@ const papeleriaValidation = require('../services/papeleriaValidation');
 const papeleriaService = require('../services/papeleriaService');
 const passwordResetValidation = require('../services/passwordResetValidation');
 const passwordResetService = require('../services/passwordResetService');
+const posResourceValidation = require('../services/posResourceValidation');
+const posResourceService = require('../services/posResourceService');
 const logger = require('../logger').child('whatsapp.handler');
 const repo = require('../database/repository');
 const { getCurrentClient } = require('./client');
@@ -217,6 +219,36 @@ async function handleIncomingMessage(msg, waClient, state) {
         });
       } catch (err) {
         logger.error('No se pudo enviar la respuesta inmediata de restablecimiento', {
+          messageId,
+          error: err.message,
+        });
+      }
+    }
+    return;
+  }
+
+  // Ruta: cambio Módem / Radio en Recursos POS de SuperFlex (solo etiquetas con TI)
+  if (posResourceValidation.isPosResourceCommand(msg.body)) {
+    const posResult = await posResourceService.handleIncoming({
+      messageId,
+      phoneNumber,
+      chatId,
+      rawMessage: msg.body,
+      sendReply: async (replyText) => {
+        const cli = getActiveClient();
+        if (cli) await cli.sendMessage(chatId, replyText);
+      },
+    });
+    if (posResult && posResult.text) {
+      try {
+        const cli = getActiveClient();
+        if (cli) await cli.sendMessage(chatId, posResult.text);
+        logger.info('Respuesta inmediata de Recursos POS enviada', {
+          messageId,
+          type: posResult.type,
+        });
+      } catch (err) {
+        logger.error('No se pudo enviar la respuesta inmediata de Recursos POS', {
           messageId,
           error: err.message,
         });

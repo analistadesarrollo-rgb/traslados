@@ -532,6 +532,16 @@ function getNumberLabel(phone) {
   return row && row.label ? row.label : null;
 }
 
+function getAllowedNumber(phone) {
+  const db = getDb();
+  const key = normalizePhoneKey(phone);
+  return (
+    db
+      .prepare('SELECT phone_number, label, created_at FROM allowed_numbers WHERE phone_number = ?')
+      .get(key) || null
+  );
+}
+
 function pruneOldActivityLogs(days = 30) {
   const db = getDb();
   const cutoff = new Date(Date.now() - Math.max(1, Number(days) || 30) * 86400000);
@@ -1645,6 +1655,129 @@ function recoverStaleRaffleExecutions() {
   return res.changes || 0;
 }
 
+// ---------------------------------------------------------------------
+// POS RESOURCE REQUESTS (Módem / Radio en Recursos POS de SuperFlex)
+// ---------------------------------------------------------------------
+
+function createPosResourceRequest(reqData) {
+  const db = getDb();
+  const now = nowLocal();
+  const res = db
+    .prepare(
+      `INSERT INTO pos_resource_requests
+         (message_id, phone_number, contact_label, company, operation, pos_id,
+          component_name, previous_url, new_url, first_save_status, confirm_save_status,
+          status, already_configured, error_code, error_message, raw_message,
+          created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      reqData.message_id,
+      reqData.phone_number,
+      reqData.contact_label || null,
+      reqData.company || null,
+      reqData.operation || null,
+      reqData.pos_id || null,
+      reqData.component_name || 'MF-URL-PRINCIPAL',
+      reqData.previous_url || null,
+      reqData.new_url || null,
+      reqData.first_save_status || null,
+      reqData.confirm_save_status || null,
+      reqData.status || 'PENDING',
+      reqData.already_configured ? 1 : 0,
+      reqData.error_code || null,
+      reqData.error_message || null,
+      reqData.raw_message || null,
+      now,
+      now
+    );
+  return res.lastInsertRowid;
+}
+
+function findPosResourceRequestByMessageId(messageId) {
+  const db = getDb();
+  return (
+    db.prepare('SELECT * FROM pos_resource_requests WHERE message_id = ?').get(messageId) ||
+    null
+  );
+}
+
+function updatePosResourceRequest(id, fields = {}) {
+  const db = getDb();
+  const allowed = [
+    'contact_label',
+    'company',
+    'operation',
+    'pos_id',
+    'component_name',
+    'previous_url',
+    'new_url',
+    'first_save_status',
+    'confirm_save_status',
+    'status',
+    'already_configured',
+    'error_code',
+    'error_message',
+  ];
+  const sets = [];
+  const params = [];
+  for (const key of allowed) {
+    if (key in fields) {
+      sets.push(`${key} = ?`);
+      params.push(key === 'already_configured' ? (fields[key] ? 1 : 0) : fields[key]);
+    }
+  }
+  if (sets.length === 0) return false;
+  sets.push('updated_at = ?');
+  params.push(nowLocal());
+  params.push(id);
+  const res = db
+    .prepare(`UPDATE pos_resource_requests SET ${sets.join(', ')} WHERE id = ?`)
+    .run(...params);
+  return res.changes > 0;
+}
+
+function listPosResourceRequests(opts = {}) {
+  const db = getDb();
+  const { limit = 50, offset = 0, company, posId, status } = opts;
+  const where = [];
+  const params = [];
+  if (company) {
+    where.push('company = ?');
+    params.push(String(company).trim().toUpperCase());
+  }
+  if (posId) {
+    where.push('pos_id = ?');
+    params.push(String(posId).trim());
+  }
+  if (status) {
+    where.push('status = ?');
+    params.push(String(status).trim().toUpperCase());
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  return db
+    .prepare(
+      `SELECT * FROM pos_resource_requests ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`
+    )
+    .all(...params, limit, offset);
+}
+
+function recoverStalePosResourceRequests() {
+  const db = getDb();
+  const now = nowLocal();
+  const res = db
+    .prepare(
+      `UPDATE pos_resource_requests
+          SET status = 'FAILED',
+              error_code = COALESCE(error_code, 'INTERRUPTED'),
+              error_message = COALESCE(error_message, 'El servidor se reinició antes de completar la solicitud. Verifique el estado en SuperFlex antes de reintentar.'),
+              updated_at = ?
+        WHERE status IN ('PENDING', 'PROCESSING')`
+    )
+    .run(now);
+  return res.changes || 0;
+}
+
 function runInTx(fn) {
   return runInImmediateTx(getDb(), fn);
 }
@@ -1681,6 +1814,7 @@ module.exports = {
   updateAllowedNumber,
   removeAllowedNumber,
   getNumberLabel,
+  getAllowedNumber,
   normalizePhoneKey,
   // users
   createUser,
@@ -1737,4 +1871,10 @@ module.exports = {
   listRaffleExecutions,
   countRaffleExecutions,
   recoverStaleRaffleExecutions,
+  // pos_resource_requests
+  createPosResourceRequest,
+  findPosResourceRequestByMessageId,
+  updatePosResourceRequest,
+  listPosResourceRequests,
+  recoverStalePosResourceRequests,
 };

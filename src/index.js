@@ -85,13 +85,16 @@ async function main() {
   if (modes.worker) {
     const recovered = repo.recoverStaleSuperflexRequests();
     const recoveredRaffles = repo.recoverStaleRaffleExecutions();
+    const recoveredPos = repo.recoverStalePosResourceRequests();
     if (
       (recovered && (recovered.papeleriaRecovered > 0 || recovered.passwordResetRecovered > 0)) ||
-      recoveredRaffles > 0
+      recoveredRaffles > 0 ||
+      recoveredPos > 0
     ) {
       logger.warn('Solicitudes SuperFlex huérfanas recuperadas tras reinicio', {
         ...recovered,
         raffleRecovered: recoveredRaffles,
+        posResourceRecovered: recoveredPos,
       });
     }
     const prunedLogs = repo.pruneOldActivityLogs(30);

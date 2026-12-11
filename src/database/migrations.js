@@ -404,6 +404,42 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 9,
+    name: 'create_pos_resource_requests',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS pos_resource_requests (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          message_id TEXT NOT NULL UNIQUE,
+          phone_number TEXT NOT NULL,
+          contact_label TEXT,
+          company TEXT,
+          operation TEXT,
+          pos_id TEXT,
+          component_name TEXT NOT NULL DEFAULT 'MF-URL-PRINCIPAL',
+          previous_url TEXT,
+          new_url TEXT,
+          first_save_status TEXT,
+          confirm_save_status TEXT,
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          already_configured INTEGER NOT NULL DEFAULT 0,
+          error_code TEXT,
+          error_message TEXT,
+          raw_message TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_pos_res_status_created
+          ON pos_resource_requests (status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_pos_res_company_pos
+          ON pos_resource_requests (company, pos_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_pos_res_phone
+          ON pos_resource_requests (phone_number, created_at);
+      `);
+    },
+  },
 ];
 
 /**

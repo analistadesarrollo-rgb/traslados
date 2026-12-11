@@ -13,7 +13,7 @@
     "db:init": "node src/database/migrate.js",
     "test": "node --test \"tests/*.test.js\"",
     "test:parser": "node --test tests/parser.test.js tests/validation.test.js",
-    "test:unit": "node --test tests/parser.test.js tests/validation.test.js tests/idempotency.test.js tests/shift.test.js tests/queue.test.js tests/worker.test.js tests/users.test.js tests/scheduler.test.js tests/views.test.js tests/credentials.test.js tests/allowed-numbers.test.js tests/papeleria-validation.test.js tests/papeleria-service.test.js tests/superflex-api.test.js tests/password-reset.test.js tests/paper-alerts.test.js tests/handlers.test.js tests/security-hardening.test.js tests/superflex-client.test.js tests/raffles.test.js"
+    "test:unit": "node --test tests/parser.test.js tests/validation.test.js tests/idempotency.test.js tests/shift.test.js tests/queue.test.js tests/worker.test.js tests/users.test.js tests/scheduler.test.js tests/views.test.js tests/credentials.test.js tests/allowed-numbers.test.js tests/papeleria-validation.test.js tests/papeleria-service.test.js tests/superflex-api.test.js tests/password-reset.test.js tests/paper-alerts.test.js tests/handlers.test.js tests/security-hardening.test.js tests/superflex-client.test.js tests/raffles.test.js tests/pos-resource.test.js"
   },
   "keywords": [
     "whatsapp",

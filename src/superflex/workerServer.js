@@ -11,6 +11,7 @@ const browser = require('./browser');
 const { executeAssignment, checkAvailableInventory } = require('./assignment');
 const { executePasswordReset } = require('./passwordReset');
 const { executeCreateAndApproveRaffle } = require('./raffle');
+const { executePosResourceChange } = require('./posResource');
 
 /**
  * Servidor HTTP interno del contenedor SuperFlex (un proceso por empresa:
@@ -44,6 +45,7 @@ function createWorkerApp(opts = {}) {
   const inventoryChecker = opts.inventoryChecker || checkAvailableInventory;
   const passwordResetExecutor = opts.passwordResetExecutor || executePasswordReset;
   const raffleExecutor = opts.raffleExecutor || executeCreateAndApproveRaffle;
+  const posResourceExecutor = opts.posResourceExecutor || executePosResourceChange;
   const sess = opts.session || session;
   const mutex = new Mutex();
   const jobTimeoutMs = Number(opts.jobTimeoutMs || process.env.SUPERFLEX_JOB_TIMEOUT_MS || 180000);
@@ -274,6 +276,47 @@ function createWorkerApp(opts = {}) {
         ok: false,
         company,
         failedStage: 'WORKER_TIMEOUT',
+        errorCode: err.code || 'UNEXPECTED',
+        error: err.message,
+      });
+    }
+  });
+
+  app.post('/pos-resource/change', requireInternalToken, async (req, res) => {
+    const body = req.body || {};
+    const posId = String(body.posId || '').trim();
+    const operation = String(body.operation || '').trim().toUpperCase();
+    if (!posId || !/^[1-9]\d{0,9}$/.test(posId) || (operation !== 'MODEM' && operation !== 'RADIO')) {
+      return res.status(400).json({
+        ok: false,
+        company,
+        errorCode: 'INVALID_POS_RESOURCE_PAYLOAD',
+        error: 'Se requieren posId numérico positivo y operation ("MODEM" o "RADIO").',
+      });
+    }
+
+    try {
+      const result = await executeGuarded('posResource', body, () =>
+        posResourceExecutor({
+          company,
+          posId,
+          operation,
+          messageId: body.messageId,
+        })
+      );
+      return res.json(result);
+    } catch (err) {
+      logger.error('Error ejecutando /pos-resource/change en worker SuperFlex', {
+        company,
+        posId,
+        operation,
+        error: err.message,
+      });
+      return res.status(err.code === 'SUPERFLEX_TIMEOUT' ? 504 : 500).json({
+        ok: false,
+        company,
+        posId,
+        operation,
         errorCode: err.code || 'UNEXPECTED',
         error: err.message,
       });

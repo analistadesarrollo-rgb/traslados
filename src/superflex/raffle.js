@@ -469,25 +469,13 @@ async function navigateToRafflesModule(page, leafName) {
     return;
   }
 
-  for (const step of [sel.MENU.root, sel.MENU.sub, leafName]) {
-    const alreadyVisible = await page.evaluate((t) => {
-      const normalize = (v) =>
-        String(v || '')
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .replace(/\s+/g, ' ')
-          .trim()
-          .toLowerCase();
-      const target = normalize(t);
-      return Array.from(document.querySelectorAll('a, span.layout-menuitem-text')).some((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && normalize(el.innerText) === target;
-      });
-    }, step);
+  const steps = [sel.MENU.root, sel.MENU.sub, leafName];
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i];
+    const nextStep = steps[i + 1] || null;
 
-    if (step === sel.MENU.root && alreadyVisible) {
-      // Si el submenú ya está desplegado, saltar directo si se ve leafName
-      const leafVis = await page.evaluate((leaf) => {
+    const isVisibleByText = (targetText) =>
+      page.evaluate((t) => {
         const normalize = (v) =>
           String(v || '')
             .normalize('NFD')
@@ -495,19 +483,46 @@ async function navigateToRafflesModule(page, leafName) {
             .replace(/\s+/g, ' ')
             .trim()
             .toLowerCase();
-        const t = normalize(leaf);
-        return Array.from(document.querySelectorAll('a')).some((el) => {
+        const target = normalize(t);
+        return Array.from(document.querySelectorAll('a, span.layout-menuitem-text')).some((el) => {
           const r = el.getBoundingClientRect();
-          return r.width > 0 && r.height > 0 && normalize(el.innerText).includes(t);
+          return r.width > 0 && r.height > 0 && normalize(el.innerText).includes(target);
         });
-      }, leafName);
-      if (leafVis) {
-        await clickControlByText(page, leafName);
-        await browser.waitMs(1500);
-        await waitForSpinnersGone(page, 8000);
-        return;
-      }
+      }, targetText);
+
+    // Si ya está visible el siguiente nivel (o la hoja final), el padre ya está desplegado:
+    // no hacer clic para evitar colapsarlo.
+    if (await isVisibleByText(leafName)) {
+      await clickControlByText(page, leafName);
+      await browser.waitMs(1500);
+      await waitForSpinnersGone(page, 8000);
+      return;
     }
+    if (nextStep && (await isVisibleByText(nextStep))) {
+      continue;
+    }
+
+    // Esperar brevemente por si el menú lateral aún está cargando tras iniciar sesión
+    await page
+      .waitForFunction(
+        (t) => {
+          const normalize = (v) =>
+            String(v || '')
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .toLowerCase();
+          const target = normalize(t);
+          return Array.from(document.querySelectorAll('a, span.layout-menuitem-text')).some((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && normalize(el.innerText).includes(target);
+          });
+        },
+        { timeout: 6000 },
+        step
+      )
+      .catch(() => {});
 
     const res = await clickControlByText(page, step);
     if (!res.ok) {

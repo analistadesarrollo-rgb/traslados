@@ -158,9 +158,13 @@ test('resolución automática de lotería por día, prioridad de festivos y dife
   assert.equal(srv.tipoNumeros, 'PAR');
   assert.equal(srv.companyName, 'GRUPO EMPRESARIAL SERVIRED SA');
   assert.equal(srv.prizeCode, '37');
+  assert.equal(srv.horaActivacion, '05:00');
+  assert.equal(srv.cantidadMinimaVenta, 5000);
   assert.equal(mul.tipoNumeros, 'IMPAR');
   assert.equal(mul.companyName, 'GRUPO EMPRESARIAL MULTIRED SA');
   assert.equal(mul.prizeCode, '38');
+  assert.equal(mul.horaActivacion, '05:00');
+  assert.equal(mul.cantidadMinimaVenta, 5000);
 
   // Bloqueo obligatorio <= 2026-12-09 (no duplicar rifa manual del 09/12/2026)
   assert.throws(() => raffleService.resolveRafflePlanForDate('2026-12-09', 'SERVIRED'), /anterior a la fecha mínima/);

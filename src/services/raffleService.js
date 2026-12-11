@@ -179,7 +179,7 @@ function resolveRafflePlanForDate(dateInput, rawCompany, overrides = {}, stateRe
     prizeName: overrides.prizeName || profile.prizeName,
     posicion: String(overrides.posicion !== undefined ? overrides.posicion : '1234'),
     cantidadMinimaVenta:
-      overrides.cantidadMinimaVenta !== undefined ? Number(overrides.cantidadMinimaVenta) : 500,
+      overrides.cantidadMinimaVenta !== undefined ? Number(overrides.cantidadMinimaVenta) : 5000,
   };
 
   return payload;

@@ -331,6 +331,101 @@ async function setCalendarInput(page, labelHint, calendarIndexFallback, value, r
   return { ok: true };
 }
 
+async function setTimeOnlyPicker(page, targetHHMM = '05:00') {
+  const [targetHStr, targetMStr] = String(targetHHMM || '05:00').split(':');
+  const targetH = Number.isInteger(Number(targetHStr)) ? Number(targetHStr) : 5;
+  const targetM = Number.isInteger(Number(targetMStr)) ? Number(targetMStr) : 0;
+
+  const hasClockBtn = await page.$(
+    `sf-calendar-prime[inputid="timeonly"] button, ${sel.FORM.horaId} + button`
+  );
+  if (!hasClockBtn) {
+    return setInputBySelectorOrLabel(page, {
+      selector: sel.FORM.horaId,
+      labelHint: 'Hora activación',
+      value: targetHHMM || '05:00',
+    });
+  }
+
+  const readCurrentTime = () =>
+    page
+      .$eval(sel.FORM.horaId, (el) => String(el.value || '').trim())
+      .catch(() => '');
+
+  const parseHM = (str) => {
+    const m = /^(\d{1,2}):(\d{1,2})$/.exec(String(str || '').trim());
+    if (!m) return null;
+    return { h: Number(m[1]), m: Number(m[2]) };
+  };
+
+  await hasClockBtn.click();
+  await page
+    .waitForSelector('.p-timepicker', { timeout: 5000 })
+    .catch(() => {});
+  await browser.waitMs(350);
+
+  let cur = parseHM(await readCurrentTime());
+  if (!cur) {
+    // Primer clic en flecha arriba inicializa el control cuando viene vacío
+    await page.click('.p-timepicker .p-hour-picker button:first-child').catch(() => {});
+    await browser.waitMs(150);
+    cur = parseHM(await readCurrentTime());
+  }
+
+  if (cur && cur.h !== targetH) {
+    const upSteps = (targetH - cur.h + 24) % 24;
+    const downSteps = (cur.h - targetH + 24) % 24;
+    const hourBtnSel =
+      upSteps <= downSteps
+        ? '.p-timepicker .p-hour-picker button:first-child'
+        : '.p-timepicker .p-hour-picker button:last-child';
+    const steps = Math.min(upSteps, downSteps);
+    for (let i = 0; i < steps; i += 1) {
+      await page.click(hourBtnSel);
+      await browser.waitMs(60);
+    }
+  }
+
+  cur = parseHM(await readCurrentTime());
+  if (cur && cur.m !== targetM) {
+    const upSteps = (targetM - cur.m + 60) % 60;
+    const downSteps = (cur.m - targetM + 60) % 60;
+    const minBtnSel =
+      upSteps <= downSteps
+        ? '.p-timepicker .p-minute-picker button:first-child'
+        : '.p-timepicker .p-minute-picker button:last-child';
+    const steps = Math.min(upSteps, downSteps);
+    for (let i = 0; i < steps; i += 1) {
+      await page.click(minBtnSel);
+      await browser.waitMs(45);
+    }
+  }
+
+  await page.keyboard.press('Escape').catch(() => {});
+  await page
+    .evaluate((horaSel) => {
+      const h = document.querySelector('h1, h2, h3, .p-card-title');
+      if (h) h.click();
+      const el = document.querySelector(horaSel);
+      if (el) {
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        el.dispatchEvent(new Event('blur', { bubbles: true }));
+      }
+    }, sel.FORM.horaId)
+    .catch(() => {});
+  await browser.waitMs(300);
+
+  const finalVal = await readCurrentTime();
+  const finalParsed = parseHM(finalVal);
+  if (!finalParsed || finalParsed.h !== targetH || finalParsed.m !== targetM) {
+    return {
+      ok: false,
+      error: `Hora activación quedó en "${finalVal}" en lugar de "${String(targetH).padStart(2, '0')}:${String(targetM).padStart(2, '0')}".`,
+    };
+  }
+  return { ok: true, value: finalVal };
+}
+
 async function setPrimeCheckbox(page, labelText, desiredState) {
   return page.evaluate((targetLabel, desired) => {
     const normalize = (v) =>
@@ -1064,8 +1159,10 @@ async function configureMinQuantityModal(page, payload) {
     };
   }
 
-  // Si ya estaba configurada la cantidad mínima para la empresa, confirmar sin duplicar
-  const alreadyConfigured = await page.evaluate((targetName) => {
+  const minQtyValue = String(payload.cantidadMinimaVenta ?? 5000);
+
+  // Si ya estaba configurada exactamente la cantidad mínima requerida para Empresa, confirmar sin duplicar
+  const alreadyConfigured = await page.evaluate((qtyStr) => {
     const normalize = (v) =>
       String(v || '')
         .normalize('NFD')
@@ -1076,10 +1173,17 @@ async function configureMinQuantityModal(page, payload) {
     const dlgs = document.querySelectorAll('.p-dialog');
     const top = dlgs[dlgs.length - 1];
     const rows = Array.from(top.querySelectorAll('table tbody tr'));
-    return rows.some(
-      (tr) => tr.querySelectorAll('td').length >= 3 && normalize(tr.innerText).includes(normalize(targetName))
-    );
-  }, payload.companyName);
+    return rows.some((tr) => {
+      const tds = Array.from(tr.querySelectorAll('td')).map((td) =>
+        normalize(td.innerText).replace(/[.,\s]/g, '')
+      );
+      return (
+        tds.length >= 4 &&
+        normalize(tr.innerText).includes('EMPRESA') &&
+        tds.some((c) => c === qtyStr)
+      );
+    });
+  }, minQtyValue);
 
   if (alreadyConfigured) {
     await clickControlByText(page, sel.BUTTONS.confirmar, 'top-dialog');
@@ -1089,6 +1193,23 @@ async function configureMinQuantityModal(page, payload) {
     await browser.waitMs(400);
     return { ok: true, alreadyConfigured: true };
   }
+
+  // Si había una fila previa de EMPRESA con otro valor (ej. 500 antiguo), eliminarla si existe botón eliminar antes de adicionar 5000
+  await page
+    .evaluate(() => {
+      const dlgs = document.querySelectorAll('.p-dialog');
+      const top = dlgs[dlgs.length - 1];
+      if (!top) return;
+      const rows = Array.from(top.querySelectorAll('table tbody tr'));
+      for (const tr of rows) {
+        if (String(tr.innerText || '').toUpperCase().includes('EMPRESA')) {
+          const delBtn = tr.querySelector('button .pi-trash, button.p-button-danger')?.closest('button');
+          if (delBtn) delBtn.click();
+        }
+      }
+    })
+    .catch(() => {});
+  await browser.waitMs(300);
 
   const pickJer = await selectPrimeDropdown(page, 0, payload.jerarquiaTipo || 'Empresa', 'top-dialog');
   if (!pickJer.ok) {
@@ -1151,7 +1272,7 @@ async function configureMinQuantityModal(page, payload) {
     selector: 'p-inputnumber input',
     labelHint: 'Cantidad Mínima',
     placeholderHint: 'Cantidad Mínima',
-    value: String(payload.cantidadMinimaVenta ?? 500),
+    value: minQtyValue,
     rootMode: 'top-dialog',
   });
   if (!qtySet.ok) {
@@ -1168,8 +1289,12 @@ async function configureMinQuantityModal(page, payload) {
     const dlgs = document.querySelectorAll('.p-dialog');
     const top = dlgs[dlgs.length - 1];
     const rows = Array.from(top.querySelectorAll('table tbody tr'));
-    return rows.some((tr) => tr.querySelectorAll('td').length >= 2 && tr.innerText.includes(qtyStr));
-  }, String(payload.cantidadMinimaVenta ?? 500));
+    return rows.some(
+      (tr) =>
+        tr.querySelectorAll('td').length >= 2 &&
+        tr.innerText.replace(/[.,]/g, '').includes(qtyStr)
+    );
+  }, minQtyValue);
 
   if (!rowAdded) {
     return { ok: false, error: 'El registro de cantidad mínima no apareció en la tabla inferior.' };
@@ -1606,6 +1731,13 @@ async function executeCreateAndApproveRaffle({ payload, deps = {} }) {
           },
         };
       }
+      const timePending = await setTimeOnlyPicker(page, payload.horaActivacion || '05:00');
+      if (!timePending.ok) {
+        logger.warn('No se pudo ajustar Hora activación al editar rifa pendiente', {
+          company,
+          error: timePending.error,
+        });
+      }
       const cantPending = await configureMinQuantityModal(page, pendingPayload);
       if (!cantPending.ok) {
         return {
@@ -1710,11 +1842,10 @@ async function executeCreateAndApproveRaffle({ payload, deps = {} }) {
       value: payload.nombreCorto,
     });
     await setCalendarInput(page, 'Fecha activación', 0, payload.fechaActivacion);
-    await setInputBySelectorOrLabel(page, {
-      selector: sel.FORM.horaId,
-      labelHint: 'Hora activación',
-      value: payload.horaActivacion || '05:00',
-    });
+    const timeRes = await setTimeOnlyPicker(page, payload.horaActivacion || '05:00');
+    if (!timeRes.ok) {
+      throw new Error(timeRes.error || 'No se pudo establecer la Hora activación a 05:00.');
+    }
     await setInputBySelectorOrLabel(page, {
       placeholderHint: sel.FORM.valorPlaceholder,
       labelHint: 'Valor',

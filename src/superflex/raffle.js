@@ -1055,6 +1055,32 @@ async function configureMinQuantityModal(page, payload) {
     };
   }
 
+  // Si ya estaba configurada la cantidad mínima para la empresa, confirmar sin duplicar
+  const alreadyConfigured = await page.evaluate((targetName) => {
+    const normalize = (v) =>
+      String(v || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toUpperCase();
+    const dlgs = document.querySelectorAll('.p-dialog');
+    const top = dlgs[dlgs.length - 1];
+    const rows = Array.from(top.querySelectorAll('table tbody tr'));
+    return rows.some(
+      (tr) => tr.querySelectorAll('td').length >= 3 && normalize(tr.innerText).includes(normalize(targetName))
+    );
+  }, payload.companyName);
+
+  if (alreadyConfigured) {
+    await clickControlByText(page, sel.BUTTONS.confirmar, 'top-dialog');
+    await page
+      .waitForFunction((n) => document.querySelectorAll('.p-dialog').length <= n, { timeout: 6000 }, prevCount)
+      .catch(() => {});
+    await browser.waitMs(400);
+    return { ok: true, alreadyConfigured: true };
+  }
+
   const pickJer = await selectPrimeDropdown(page, 0, payload.jerarquiaTipo || 'Empresa', 'top-dialog');
   if (!pickJer.ok) {
     return { ok: false, error: 'No se pudo seleccionar Empresa en Cantidad Mínima.' };
@@ -1111,11 +1137,11 @@ async function configureMinQuantityModal(page, payload) {
     await browser.waitMs(500);
   }
 
-  // Ingresar cantidad mínima (p-inputnumber o input dentro del modal)
+  // Ingresar cantidad mínima (p-inputnumber dentro del modal, sin tocar Buscador)
   const qtySet = await setInputBySelectorOrLabel(page, {
-    selector: 'p-inputnumber input, input[type="text"], input:not([readonly])',
-    labelHint: 'Cantidad',
-    placeholderHint: 'Cantidad',
+    selector: 'p-inputnumber input',
+    labelHint: 'Cantidad Mínima',
+    placeholderHint: 'Cantidad Mínima',
     value: String(payload.cantidadMinimaVenta ?? 500),
     rootMode: 'top-dialog',
   });
@@ -1210,7 +1236,7 @@ async function openPendingRaffleForEdit(page, payload) {
   }
   await navigateToRafflesModule(page, sel.MENU.solicitud);
   await checkExistingRaffleOnList(page, payload);
-  const clickedEdit = await page.evaluate((fechaTarget, nombreTarget) => {
+  const selectedRadio = await page.evaluate((fechaTarget, nombreTarget) => {
     const normalize = (v) =>
       String(v || '')
         .normalize('NFD')
@@ -1222,27 +1248,36 @@ async function openPendingRaffleForEdit(page, payload) {
     const match =
       rows.find((tr) => {
         const tds = Array.from(tr.querySelectorAll('td')).map((td) => td.innerText.trim());
-        return tds[1] === fechaTarget && normalize(tds[4]) === normalize(nombreTarget);
+        return tds[1] === fechaTarget && normalize(tds[4]) === normalize(nombreTarget) && normalize(tds[7]) === 'PENDIENTE';
       }) ||
       rows.find((tr) => {
         const tds = Array.from(tr.querySelectorAll('td')).map((td) => td.innerText.trim());
         return tds[1] === fechaTarget && normalize(tds[7]) === 'PENDIENTE';
       });
     if (!match) return false;
-    const btn =
-      match.querySelector('button .pi-pencil, button .fa-pencil, button .fa-edit')?.closest('button') ||
-      match.querySelector('button, a');
-    if (btn) {
-      btn.click();
+    const radio =
+      match.querySelector('.p-radiobutton-box, input[type="radio"]') ||
+      match.querySelector('td');
+    if (radio) {
+      radio.click();
       return true;
     }
     return false;
   }, payload.fechaActivacion, payload.nombre);
 
-  if (!clickedEdit) {
-    return { ok: false, error: 'No se pudo reabrir la solicitud PENDIENTE para configurar cantidad mínima.' };
+  if (!selectedRadio) {
+    return { ok: false, error: 'No se pudo seleccionar el registro PENDIENTE para editar.' };
   }
-  await browser.waitMs(2000);
+  await browser.waitMs(700);
+
+  const editClick = await clickControlByText(page, 'Editar');
+  if (!editClick.ok) {
+    return { ok: false, error: 'No se encontró o habilitó el botón Editar tras seleccionar la rifa PENDIENTE.' };
+  }
+  await page
+    .waitForFunction(() => /\/formulario/i.test(window.location.href), { timeout: 8000 })
+    .catch(() => {});
+  await browser.waitMs(1500);
   await waitForSpinnersGone(page, 8000);
   return { ok: true };
 }
@@ -1519,17 +1554,75 @@ async function executeCreateAndApproveRaffle({ payload, deps = {} }) {
       };
     }
 
-    // Si ya existe como PENDIENTE, saltar creación e ir directo a aprobarla
+    // Si ya existe como PENDIENTE, abrir edición para asegurar Cantidad Mínima, actualizar y aprobar
     if (existing && norm(existing.estado) === 'pendiente') {
-      logger.info('Se encontró solicitud PENDIENTE previa; procediendo a aprobar', {
+      logger.info('Se encontró solicitud PENDIENTE previa; completando cantidad mínima y aprobando', {
         company,
         nombre: existing.nombre,
         raffleId: existing.id,
       });
-      const apprExisting = await approvePendingRaffle(page, {
+      const pendingPayload = {
         ...payload,
         nombre: existing.nombre || payload.nombre,
-      });
+      };
+      const editPending = await openPendingRaffleForEdit(page, pendingPayload);
+      if (!editPending.ok) {
+        return {
+          ok: false,
+          company,
+          mac,
+          raffleId: existing.id || null,
+          selectedLotteryCode: String(payload.expectedLotteryCode),
+          failedStage: 'MIN_QUANTITY_CONFIGURATION',
+          error: editPending.error,
+          stages: {
+            lotterySelection: 'SUCCESS',
+            creation: 'SUCCESS',
+            configuration: 'FAILED',
+            approval: 'PENDING',
+          },
+        };
+      }
+      const cantPending = await configureMinQuantityModal(page, pendingPayload);
+      if (!cantPending.ok) {
+        return {
+          ok: false,
+          company,
+          mac,
+          raffleId: existing.id || null,
+          selectedLotteryCode: String(payload.expectedLotteryCode),
+          failedStage: 'MIN_QUANTITY_CONFIGURATION',
+          error: cantPending.error,
+          stages: {
+            lotterySelection: 'SUCCESS',
+            creation: 'SUCCESS',
+            configuration: 'FAILED',
+            approval: 'PENDING',
+          },
+        };
+      }
+      if (!cantPending.alreadyConfigured) {
+        const updPending = await saveOrUpdateRaffleForm(page, 'actualizar');
+        if (!updPending.ok && !updPending.notFound) {
+          return {
+            ok: false,
+            company,
+            mac,
+            raffleId: existing.id || null,
+            selectedLotteryCode: String(payload.expectedLotteryCode),
+            failedStage: 'UPDATE',
+            superflexMessage: updPending.superflexMessage || updPending.error,
+            error: `SuperFlex rechazó la actualización de la solicitud pendiente: ${updPending.error}`,
+            stages: {
+              lotterySelection: 'SUCCESS',
+              creation: 'SUCCESS',
+              configuration: 'FAILED',
+              approval: 'PENDING',
+            },
+          };
+        }
+      }
+      const apprExisting = await approvePendingRaffle(page, pendingPayload);
       return {
         ok: apprExisting.ok,
         company,
@@ -1541,8 +1634,8 @@ async function executeCreateAndApproveRaffle({ payload, deps = {} }) {
         error: apprExisting.ok ? null : apprExisting.error,
         stages: {
           lotterySelection: 'SUCCESS',
-          creation: 'SKIPPED_EXISTS_PENDING',
-          configuration: 'SKIPPED_EXISTS_PENDING',
+          creation: 'SUCCESS',
+          configuration: 'SUCCESS',
           approval: apprExisting.ok ? 'SUCCESS' : 'FAILED',
         },
       };

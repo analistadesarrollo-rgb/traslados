@@ -51,9 +51,23 @@ async function runTickOnce({
     return { skipped: true, reason: 'before_schedule_time', currentHHMM, targetHHMM };
   }
 
-  const pendingCompanies = companies.filter(
-    (c) => !stateRepo.findSuccessfulRaffleExecution(todayIso, c)
+  const retryCooldownMs = Number(
+    options.retryCooldownMs ?? process.env.RAFFLE_RETRY_COOLDOWN_MS ?? 10 * 60 * 1000
   );
+  const pendingCompanies = companies.filter((c) => {
+    if (stateRepo.findSuccessfulRaffleExecution(todayIso, c)) return false;
+    if (typeof stateRepo.listRaffleExecutions === 'function' && retryCooldownMs > 0) {
+      const recent = stateRepo.listRaffleExecutions({ date: todayIso, company: c, limit: 1 });
+      const last = recent && recent[0];
+      if (last && last.created_at) {
+        const ts = Date.parse(String(last.created_at).replace(' ', 'T') + '-05:00');
+        if (Number.isFinite(ts) && now.getTime() - ts < retryCooldownMs) {
+          return false;
+        }
+      }
+    }
+    return true;
+  });
   if (pendingCompanies.length === 0) {
     return { skipped: true, reason: 'already_completed', todayIso };
   }

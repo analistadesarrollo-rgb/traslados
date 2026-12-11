@@ -14,6 +14,7 @@ const handlers = require('./whatsapp/handlers');
 const { startWorker } = require('./queue/worker');
 const scheduler = require('./scheduler');
 const paperInventoryMonitor = require('./services/paperInventoryMonitor');
+const raffleScheduler = require('./services/raffleScheduler');
 const superflexMutex = require('./services/superflexMutex');
 const automationBrowser = require('./automation/browser');
 
@@ -83,8 +84,15 @@ async function main() {
 
   if (modes.worker) {
     const recovered = repo.recoverStaleSuperflexRequests();
-    if (recovered && (recovered.papeleriaRecovered > 0 || recovered.passwordResetRecovered > 0)) {
-      logger.warn('Solicitudes SuperFlex huérfanas recuperadas tras reinicio', recovered);
+    const recoveredRaffles = repo.recoverStaleRaffleExecutions();
+    if (
+      (recovered && (recovered.papeleriaRecovered > 0 || recovered.passwordResetRecovered > 0)) ||
+      recoveredRaffles > 0
+    ) {
+      logger.warn('Solicitudes SuperFlex huérfanas recuperadas tras reinicio', {
+        ...recovered,
+        raffleRecovered: recoveredRaffles,
+      });
     }
     const prunedLogs = repo.pruneOldActivityLogs(30);
     const prunedShots = cleanupOldScreenshots(30);
@@ -139,6 +147,7 @@ async function main() {
         },
       });
     }
+    raffleScheduler.start();
   }
 
   logger.info('Transfer Bot arrancado correctamente');
@@ -158,6 +167,7 @@ async function main() {
     try {
       scheduler.stop();
       paperInventoryMonitor.stop();
+      raffleScheduler.stop();
       if (worker) await worker.stop(10000);
       await superflexMutex.waitForIdle(10000);
 

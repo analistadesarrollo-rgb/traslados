@@ -9,7 +9,7 @@
   1. **Traslados de colocadores** en BusinessNET (cerrar turno origen y crear turno destino, con verificación de consistencia).
   2. **Asignación de papelería** en SuperFlex Admin (SERVIRED / MULTIRED).
   3. **Restablecimiento de contraseñas** en SuperFlex Security.
-  4. **Programación** de traslados futuros y **alertas** de inventario de papelería.
+  4. **Programación** de traslados futuros, **alertas** de inventario de papelería y creación/aprobación diaria de **Rifas y Tómbolas** con calendario de festivos de Colombia (`Loterías Rifas y Tómbolas`).
 - **Entry point:** `src/index.js`.
 
 ## 2. Stack y versiones
@@ -120,8 +120,8 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 ## 7. Frontend ↔ Backend ↔ APIs
 
 - El frontend es HTML/CSS/JS embebido (`src/views/index.js`) servido por Express; `public/picker.js` para selección de fecha/hora.
-- Páginas: `/`, `/dashboard`, `/history`, `/history/:id`, `/numbers`, `/users`, `/superflex`, `/schedules`, `/schedules/new`, `/login`, `/logout`.
-- API REST (`/api`): `me`, `dashboard`, `history`, `history/:id`, `qr`, `allowed-numbers` (CRUD), `users` (CRUD), `superflex/macs`, `papeleria`, `password-resets`, `paper-alerts`, `schedules` (CRUD + cancel), `health` (público).
+- Páginas: `/`, `/dashboard`, `/history`, `/history/:id`, `/numbers`, `/users`, `/superflex`, `/rifas-loterias`, `/schedules`, `/schedules/new`, `/login`, `/logout`.
+- API REST (`/api`): `me`, `dashboard`, `history`, `history/:id`, `qr`, `allowed-numbers` (CRUD), `users` (CRUD), `superflex/macs`, `papeleria`, `password-resets`, `paper-alerts`, `raffles/lotteries`, `raffles/executions`, `raffles/execute`, `schedules` (CRUD + cancel), `health` (público).
 - Autenticación API: cookie de sesión o Basic Auth; mutaciones `/api/*` validan Origin/Referer.
 
 ## 8. Base de datos (SQLite) — entidades principales
@@ -136,6 +136,7 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 - `papeleria_requests` — asignaciones de papelería.
 - `password_reset_requests` — reinicios de contraseña.
 - `paper_inventory_alert_state` / `paper_inventory_alert_logs` — estado e historial de alertas de inventario.
+- `raffle_lottery_config` / `raffle_executions` — configuración de loterías por día/festivo y registro de creación/aprobación de rifas en SuperFlex.
 
 Sin credenciales en la BD; datos sensibles solo vía entorno.
 

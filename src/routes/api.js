@@ -6,6 +6,7 @@ const controller = require('../controllers/dashboardController');
 const usersController = require('../controllers/usersController');
 const schedulesController = require('../controllers/schedulesController');
 const superflexController = require('../controllers/superflexController');
+const rafflesController = require('../controllers/rafflesController');
 const repo = require('../database/repository');
 
 /**
@@ -85,6 +86,12 @@ router.get('/superflex/macs', requireAuth, requireRole('admin'), superflexContro
 router.get('/papeleria', requireAuth, requireRole('admin'), superflexController.listHistory);
 router.get('/password-resets', requireAuth, requireRole('admin'), superflexController.listPasswordResetHistory);
 router.get('/paper-alerts', requireAuth, requireRole('admin'), superflexController.listPaperAlerts);
+
+// Loterías, Rifas y Tómbolas (solo admin)
+router.get('/raffles/lotteries', requireAuth, requireRole('admin'), rafflesController.listLotteries);
+router.put('/raffles/lotteries/:dayKey', requireAuth, requireRole('admin'), rafflesController.updateLottery);
+router.get('/raffles/executions', requireAuth, requireRole('admin'), rafflesController.listExecutions);
+router.post('/raffles/execute', requireAuth, requireRole('admin'), rafflesController.executeRaffles);
 
 // Programación de traslados (admin y scheduler)
 router.get('/schedules', requireAuth, schedulesController.listSchedules);

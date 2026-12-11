@@ -10,6 +10,7 @@ const session = require('./session');
 const browser = require('./browser');
 const { executeAssignment, checkAvailableInventory } = require('./assignment');
 const { executePasswordReset } = require('./passwordReset');
+const { executeCreateAndApproveRaffle } = require('./raffle');
 
 /**
  * Servidor HTTP interno del contenedor SuperFlex (un proceso por empresa:
@@ -42,6 +43,7 @@ function createWorkerApp(opts = {}) {
   const executor = opts.executor || executeAssignment;
   const inventoryChecker = opts.inventoryChecker || checkAvailableInventory;
   const passwordResetExecutor = opts.passwordResetExecutor || executePasswordReset;
+  const raffleExecutor = opts.raffleExecutor || executeCreateAndApproveRaffle;
   const sess = opts.session || session;
   const mutex = new Mutex();
   const jobTimeoutMs = Number(opts.jobTimeoutMs || process.env.SUPERFLEX_JOB_TIMEOUT_MS || 180000);
@@ -240,6 +242,38 @@ function createWorkerApp(opts = {}) {
       return res.status(err.code === 'SUPERFLEX_TIMEOUT' ? 504 : 500).json({
         ok: false,
         company,
+        errorCode: err.code || 'UNEXPECTED',
+        error: err.message,
+      });
+    }
+  });
+
+  app.post('/raffle/create-and-approve', requireInternalToken, async (req, res) => {
+    const body = req.body || {};
+    if (!body || !body.executionDate || !body.expectedLotteryCode || !body.nombre) {
+      return res.status(400).json({
+        ok: false,
+        company,
+        errorCode: 'INVALID_RAFFLE_PAYLOAD',
+        error: 'Parámetros de rifa incompletos.',
+      });
+    }
+
+    try {
+      const result = await executeGuarded('raffle', body, () =>
+        raffleExecutor({ payload: body })
+      );
+      return res.json(result);
+    } catch (err) {
+      logger.error('Error ejecutando /raffle/create-and-approve en worker SuperFlex', {
+        company,
+        executionDate: body.executionDate,
+        error: err.message,
+      });
+      return res.status(err.code === 'SUPERFLEX_TIMEOUT' ? 504 : 500).json({
+        ok: false,
+        company,
+        failedStage: 'WORKER_TIMEOUT',
         errorCode: err.code || 'UNEXPECTED',
         error: err.message,
       });

@@ -14,6 +14,7 @@ const {
   renderSchedules,
   renderScheduleNew,
   renderSuperflex,
+  renderRaffleLotteries,
 } = require('../src/views');
 
 const admin = { username: 'admin', role: 'admin' };
@@ -73,6 +74,7 @@ test('todos los scripts inline de las vistas tienen sintaxis JS válida y regex 
     ['renderSchedules', () => renderSchedules(admin)],
     ['renderScheduleNew', () => renderScheduleNew(admin)],
     ['renderSuperflex', () => renderSuperflex(admin)],
+    ['renderRaffleLotteries', () => renderRaffleLotteries(admin)],
   ];
 
   for (const [name, renderFn] of views) {

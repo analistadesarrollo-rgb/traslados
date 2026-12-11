@@ -1445,6 +1445,206 @@ function listPaperAlertLogsByEvent(alertEventId) {
     .all(alertEventId);
 }
 
+// ---------- Loterías y Ejecuciones de Rifas ----------
+
+function listRaffleLotteryConfigs() {
+  const db = getDb();
+  return db
+    .prepare('SELECT * FROM raffle_lottery_config ORDER BY sort_order ASC')
+    .all();
+}
+
+function getRaffleLotteryConfig(dayKey) {
+  const db = getDb();
+  return db
+    .prepare('SELECT * FROM raffle_lottery_config WHERE day_key = ?')
+    .get(String(dayKey || '').trim().toUpperCase());
+}
+
+function updateRaffleLotteryConfig(dayKey, fields = {}) {
+  const db = getDb();
+  const key = String(dayKey || '').trim().toUpperCase();
+  const sets = [];
+  const params = [];
+  if ('lottery_code' in fields) {
+    sets.push('lottery_code = ?');
+    params.push(Number(fields.lottery_code));
+  }
+  if ('active' in fields) {
+    sets.push('active = ?');
+    params.push(fields.active ? 1 : 0);
+  }
+  if ('updated_by' in fields) {
+    sets.push('updated_by = ?');
+    params.push(fields.updated_by || null);
+  }
+  if (sets.length === 0) return false;
+  sets.push('updated_at = ?');
+  params.push(nowLocal());
+  params.push(key);
+  const res = db
+    .prepare(`UPDATE raffle_lottery_config SET ${sets.join(', ')} WHERE day_key = ?`)
+    .run(...params);
+  return res.changes > 0;
+}
+
+function createRaffleExecution(data) {
+  const db = getDb();
+  const now = nowLocal();
+  const res = db
+    .prepare(
+      `INSERT INTO raffle_executions
+         (execution_date, company, raffle_name, short_name, day_of_week,
+          is_holiday, holiday_name, expected_lottery_code, selected_lottery_code,
+          selected_lottery_name, lottery_selection_status, creation_status,
+          configuration_status, approval_status, overall_status, failed_stage,
+          superflex_message, error_message, superflex_raffle_id, triggered_by,
+          created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      data.execution_date,
+      String(data.company || '').trim().toUpperCase(),
+      data.raffle_name,
+      data.short_name,
+      data.day_of_week,
+      data.is_holiday ? 1 : 0,
+      data.holiday_name || null,
+      Number(data.expected_lottery_code),
+      data.selected_lottery_code !== undefined && data.selected_lottery_code !== null
+        ? String(data.selected_lottery_code)
+        : null,
+      data.selected_lottery_name || null,
+      data.lottery_selection_status || 'PENDING',
+      data.creation_status || 'PENDING',
+      data.configuration_status || 'PENDING',
+      data.approval_status || 'PENDING',
+      data.overall_status || 'PROCESSING',
+      data.failed_stage || null,
+      data.superflex_message || null,
+      data.error_message || null,
+      data.superflex_raffle_id || null,
+      data.triggered_by || null,
+      now,
+      now
+    );
+  return res.lastInsertRowid;
+}
+
+function getRaffleExecutionById(id) {
+  const db = getDb();
+  return db.prepare('SELECT * FROM raffle_executions WHERE id = ?').get(id);
+}
+
+function updateRaffleExecution(id, fields = {}) {
+  const db = getDb();
+  const allowed = [
+    'selected_lottery_code',
+    'selected_lottery_name',
+    'lottery_selection_status',
+    'creation_status',
+    'configuration_status',
+    'approval_status',
+    'overall_status',
+    'failed_stage',
+    'superflex_message',
+    'error_message',
+    'superflex_raffle_id',
+  ];
+  const sets = [];
+  const params = [];
+  for (const key of allowed) {
+    if (key in fields) {
+      sets.push(`${key} = ?`);
+      params.push(fields[key]);
+    }
+  }
+  if (sets.length === 0) return false;
+  sets.push('updated_at = ?');
+  params.push(nowLocal());
+  params.push(id);
+  const res = db
+    .prepare(`UPDATE raffle_executions SET ${sets.join(', ')} WHERE id = ?`)
+    .run(...params);
+  return res.changes > 0;
+}
+
+function findSuccessfulRaffleExecution(executionDate, company) {
+  const db = getDb();
+  return db
+    .prepare(
+      `SELECT * FROM raffle_executions
+        WHERE execution_date = ? AND company = ? AND overall_status = 'SUCCESS'
+        ORDER BY id DESC LIMIT 1`
+    )
+    .get(executionDate, String(company || '').trim().toUpperCase());
+}
+
+function listRaffleExecutions(opts = {}) {
+  const db = getDb();
+  const { company, date, status, limit = 50, offset = 0 } = opts;
+  const where = [];
+  const params = [];
+  if (company) {
+    where.push('company = ?');
+    params.push(String(company).trim().toUpperCase());
+  }
+  if (date) {
+    where.push('execution_date = ?');
+    params.push(String(date).trim());
+  }
+  if (status) {
+    where.push('overall_status = ?');
+    params.push(String(status).trim().toUpperCase());
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  return db
+    .prepare(
+      `SELECT * FROM raffle_executions ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`
+    )
+    .all(...params, limit, offset);
+}
+
+function countRaffleExecutions(opts = {}) {
+  const db = getDb();
+  const { company, date, status } = opts;
+  const where = [];
+  const params = [];
+  if (company) {
+    where.push('company = ?');
+    params.push(String(company).trim().toUpperCase());
+  }
+  if (date) {
+    where.push('execution_date = ?');
+    params.push(String(date).trim());
+  }
+  if (status) {
+    where.push('overall_status = ?');
+    params.push(String(status).trim().toUpperCase());
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const row = db
+    .prepare(`SELECT COUNT(*) AS c FROM raffle_executions ${whereSql}`)
+    .get(...params);
+  return row ? row.c : 0;
+}
+
+function recoverStaleRaffleExecutions() {
+  const db = getDb();
+  const now = nowLocal();
+  const res = db
+    .prepare(
+      `UPDATE raffle_executions
+          SET overall_status = 'FAILED',
+              failed_stage = COALESCE(failed_stage, 'INTERRUPTED'),
+              error_message = COALESCE(error_message, 'Proceso interrumpido por reinicio del servidor'),
+              updated_at = ?
+        WHERE overall_status = 'PROCESSING'`
+    )
+    .run(now);
+  return res.changes || 0;
+}
+
 function runInTx(fn) {
   return runInImmediateTx(getDb(), fn);
 }
@@ -1526,4 +1726,15 @@ module.exports = {
   listPaperAlertLogs,
   countPaperAlertLogs,
   listPaperAlertLogsByEvent,
+  // raffle_lotteries & raffle_executions
+  listRaffleLotteryConfigs,
+  getRaffleLotteryConfig,
+  updateRaffleLotteryConfig,
+  createRaffleExecution,
+  getRaffleExecutionById,
+  updateRaffleExecution,
+  findSuccessfulRaffleExecution,
+  listRaffleExecutions,
+  countRaffleExecutions,
+  recoverStaleRaffleExecutions,
 };

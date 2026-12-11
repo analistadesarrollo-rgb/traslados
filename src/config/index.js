@@ -153,6 +153,13 @@ const config = {
     },
   },
 
+  raffles: {
+    schedulerEnabled: boolEnv('RAFFLE_SCHEDULER_ENABLED', true),
+    schedulerTime: process.env.RAFFLE_SCHEDULER_TIME || '05:00',
+    schedulerPollMs: intEnv('RAFFLE_SCHEDULER_POLL_MS', 60 * 1000),
+    minAllowedDate: process.env.RAFFLE_MIN_ALLOWED_DATE || '2026-12-10',
+  },
+
   logging: {
     level: process.env.LOG_LEVEL || 'info',
     dir: path.resolve(root, process.env.LOG_DIR || './logs'),

@@ -288,11 +288,70 @@ async function checkInventory(company) {
   }
 }
 
+async function createAndApproveRaffle(company, payload) {
+  const key = String(company || '').trim().toUpperCase();
+  const baseUrl = getWorkerUrl(key);
+  if (!baseUrl) {
+    return {
+      ok: false,
+      company: key,
+      failedStage: 'CONFIGURATION',
+      errorCode: 'COMPANY_NOT_CONFIGURED',
+      error: `No hay URL configurada para la empresa ${key}.`,
+    };
+  }
+
+  const timeoutMs = Math.max(Number(config.superflex.requestTimeoutMs) || 180000, 240000);
+  try {
+    const res = await fetch(`${baseUrl}/raffle/create-and-approve`, {
+      method: 'POST',
+      headers: buildHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) return mapHttpFailure(key, res, data);
+    if (!data || typeof data !== 'object') {
+      return {
+        ok: false,
+        company: key,
+        failedStage: 'COMMUNICATION',
+        errorCode: 'SUPERFLEX_UNREACHABLE',
+        error: `Respuesta inválida del entorno ${key} (HTTP ${res.status}).`,
+      };
+    }
+    return data;
+  } catch (err) {
+    logger.error('Error comunicando creación/aprobación de rifa con entorno SuperFlex', {
+      company: key,
+      executionDate: payload && payload.executionDate,
+      error: err.message,
+    });
+    if (err && (err.name === 'TimeoutError' || /aborted due to timeout/i.test(String(err.message)))) {
+      return {
+        ok: false,
+        company: key,
+        failedStage: 'TIMEOUT',
+        errorCode: 'SUPERFLEX_TIMEOUT',
+        error: `Tiempo de espera agotado ejecutando rifa en ${key}. Verifique en SuperFlex si se creó o aprobó.`,
+      };
+    }
+    return {
+      ok: false,
+      company: key,
+      failedStage: 'COMMUNICATION',
+      errorCode: 'SUPERFLEX_UNREACHABLE',
+      error: `No fue posible comunicarse con el entorno de ${key}: ${err.message}`,
+    };
+  }
+}
+
 module.exports = {
   getWorkerUrl,
   assignPapeleria,
   resetPassword,
   checkInventory,
+  createAndApproveRaffle,
   getCompanyMacStatus,
   getAllCompaniesStatus,
 };

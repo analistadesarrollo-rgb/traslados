@@ -342,6 +342,68 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 8,
+    name: 'create raffle_lottery_config and raffle_executions',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS raffle_lottery_config (
+          day_key TEXT PRIMARY KEY,
+          day_label TEXT NOT NULL,
+          sort_order INTEGER NOT NULL,
+          lottery_code INTEGER NOT NULL,
+          active INTEGER NOT NULL DEFAULT 1,
+          updated_by TEXT,
+          updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        INSERT OR IGNORE INTO raffle_lottery_config
+          (day_key, day_label, sort_order, lottery_code, active)
+        VALUES
+          ('LUNES', 'Lunes', 1, 11, 1),
+          ('MARTES', 'Martes', 2, 14, 1),
+          ('MIERCOLES', 'Miércoles', 3, 18, 1),
+          ('JUEVES', 'Jueves', 4, 22, 1),
+          ('VIERNES', 'Viernes', 5, 29, 1),
+          ('SABADO', 'Sábado', 6, 27, 1),
+          ('DOMINGO', 'Domingo', 7, 63, 1),
+          ('FESTIVO', 'Festivos', 8, 63, 1);
+
+        CREATE TABLE IF NOT EXISTS raffle_executions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          execution_date TEXT NOT NULL,
+          company TEXT NOT NULL,
+          raffle_name TEXT NOT NULL,
+          short_name TEXT NOT NULL,
+          day_of_week TEXT NOT NULL,
+          is_holiday INTEGER NOT NULL DEFAULT 0,
+          holiday_name TEXT,
+          expected_lottery_code INTEGER NOT NULL,
+          selected_lottery_code TEXT,
+          selected_lottery_name TEXT,
+          lottery_selection_status TEXT NOT NULL DEFAULT 'PENDING',
+          creation_status TEXT NOT NULL DEFAULT 'PENDING',
+          configuration_status TEXT NOT NULL DEFAULT 'PENDING',
+          approval_status TEXT NOT NULL DEFAULT 'PENDING',
+          overall_status TEXT NOT NULL DEFAULT 'PROCESSING',
+          failed_stage TEXT,
+          superflex_message TEXT,
+          error_message TEXT,
+          superflex_raffle_id TEXT,
+          triggered_by TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_raffle_exec_date_company
+          ON raffle_executions (execution_date, company);
+        CREATE INDEX IF NOT EXISTS idx_raffle_exec_status
+          ON raffle_executions (overall_status, execution_date);
+        CREATE INDEX IF NOT EXISTS idx_raffle_exec_created_at
+          ON raffle_executions (created_at);
+      `);
+    },
+  },
 ];
 
 /**

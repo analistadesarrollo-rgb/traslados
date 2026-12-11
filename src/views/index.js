@@ -25,6 +25,7 @@ function navLinks(active, auth) {
     links.push(['/numbers', 'numbers', 'Números autorizados']);
     links.push(['/users', 'users', 'Usuarios']);
     links.push(['/superflex', 'superflex', 'SuperFlex / Papelería']);
+    links.push(['/rifas-loterias', 'rifas', 'Loterías Rifas y Tómbolas']);
   }
   links.push(['/schedules/new', 'schednew', 'Programar traslado']);
   links.push(['/schedules', 'sched', isAdmin ? 'Programaciones' : 'Mis programaciones']);
@@ -945,6 +946,280 @@ function renderSuperflex(auth) {
   return layout('SuperFlex y Papelería', body, 'superflex', auth);
 }
 
+function renderRaffleLotteries(auth) {
+  const body = `
+  <h1>Loterías Rifas y Tómbolas</h1>
+  <div class="section">
+    <h2>Regla activa para hoy (Colombia)</h2>
+    <p class="muted" id="rl-today">Cargando información del día...</p>
+  </div>
+
+  <div class="section">
+    <h2>Configuración de loterías por día y festivos</h2>
+    <p class="muted" style="margin-top:0">Si la fecha corresponde a un festivo oficial en Colombia, el sistema aplica automáticamente la lotería configurada en <strong>Festivos</strong> con prioridad sobre el día de la semana.</p>
+    <div id="rl-msg" class="msg"></div>
+    <table id="tbl-lotteries">
+      <thead>
+        <tr>
+          <th>Día o condición</th>
+          <th>Código de lotería</th>
+          <th>Estado</th>
+          <th>Acciones</th>
+        </tr>
+      </thead>
+      <tbody><tr><td colspan="4" class="muted">cargando...</td></tr></tbody>
+    </table>
+
+    <div id="rl-edit-box" class="inline-edit">
+      <h3 style="margin-top:0">Editar lotería: <span id="rl-edit-label"></span></h3>
+      <form id="f-edit-lottery" class="form-grid">
+        <input type="hidden" id="rl-edit-key">
+        <div>
+          <label>Código de lotería *</label>
+          <input id="rl-edit-code" type="number" min="1" step="1" required placeholder="Ej. 18">
+        </div>
+        <div>
+          <label>Estado</label>
+          <select id="rl-edit-active">
+            <option value="1">Activo</option>
+            <option value="0">Inactivo</option>
+          </select>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button type="submit" class="btn">Guardar cambios</button>
+          <button type="button" id="rl-edit-cancel" class="btn secondary">Cancelar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="section">
+    <h2>Ejecución manual y control (SERVIRED / MULTIRED)</h2>
+    <div id="rx-msg" class="msg"></div>
+    <form id="f-exec-raffle" class="form-grid" style="margin-bottom:14px">
+      <div>
+        <label>Fecha de activación</label>
+        <input id="rx-date" type="text" placeholder="AAAA-MM-DD" autocomplete="off">
+      </div>
+      <div>
+        <label>Empresa</label>
+        <select id="rx-company">
+          <option value="ALL">Ambas (SERVIRED y MULTIRED)</option>
+          <option value="SERVIRED">SERVIRED</option>
+          <option value="MULTIRED">MULTIRED</option>
+        </select>
+      </div>
+      <div>
+        <button type="submit" id="rx-submit" class="btn">Crear y aprobar rifa</button>
+      </div>
+    </form>
+
+    <h2>Registro de ejecuciones</h2>
+    <span class="muted" id="rx-count"></span>
+    <table id="tbl-execs">
+      <thead>
+        <tr>
+          <th>Ejecución</th>
+          <th>Fecha rifa</th>
+          <th>Empresa</th>
+          <th>Rifa</th>
+          <th>Día / Festivo</th>
+          <th>Lotería (Esp. / Sel.)</th>
+          <th>Lotería</th>
+          <th>Creación</th>
+          <th>Configuración</th>
+          <th>Aprobación</th>
+          <th>Resultado</th>
+          <th>Detalle / Error</th>
+        </tr>
+      </thead>
+      <tbody><tr><td colspan="12" class="muted">cargando...</td></tr></tbody>
+    </table>
+  </div>
+
+  <script>
+  function showMsg(id, txt, ok){
+    const el = document.getElementById(id);
+    if(!el) return;
+    el.textContent = txt;
+    el.className = 'msg ' + (ok ? 'ok' : 'err');
+  }
+  let lotteriesCache = [];
+
+  function openLotteryEdit(dayKey){
+    const item = lotteriesCache.find(x => x.day_key === dayKey);
+    if(!item) return;
+    document.getElementById('rl-edit-key').value = item.day_key;
+    document.getElementById('rl-edit-label').textContent = item.day_label;
+    document.getElementById('rl-edit-code').value = String(item.lottery_code);
+    document.getElementById('rl-edit-active').value = item.active ? '1' : '0';
+    document.getElementById('rl-edit-box').style.display = 'block';
+  }
+
+  async function loadLotteries(){
+    try{
+      const r = await fetch('/api/raffles/lotteries');
+      if(!r.ok) throw new Error('HTTP ' + r.status);
+      const d = await r.json();
+      lotteriesCache = d.items || [];
+
+      const t = d.today || {};
+      const todayEl = document.getElementById('rl-today');
+      if(todayEl){
+        const holText = t.isHoliday ? ('Sí (' + (t.holidayName || 'Festivo oficial') + ')') : 'No';
+        todayEl.innerHTML = 'Fecha Colombia: <strong>' + esc(t.displayDate || '-') + '</strong> · Día: <strong>' + esc(t.dayLabel || '-') + '</strong> · Festivo: <strong>' + esc(holText) + '</strong> · Regla aplicada: <strong>' + esc(t.effectiveConfigKey || '-') + '</strong> (Lotería código <strong>' + esc(t.effectiveLotteryCode !== null && t.effectiveLotteryCode !== undefined ? t.effectiveLotteryCode : '-') + '</strong>)';
+      }
+
+      const tb = document.querySelector('#tbl-lotteries tbody');
+      if(!lotteriesCache.length){
+        tb.innerHTML = '<tr><td colspan="4" class="muted">Sin configuraciones registradas</td></tr>';
+        return;
+      }
+      tb.innerHTML = lotteriesCache.map(item => {
+        const badge = item.active ? '<span class="badge-o">Activo</span>' : '<span class="badge-f">Inactivo</span>';
+        return \`<tr>
+          <td><strong>\${esc(item.day_label)}</strong></td>
+          <td><code>\${esc(item.lottery_code)}</code></td>
+          <td>\${badge}</td>
+          <td class="row-actions">
+            <button type="button" class="btn small secondary" data-action="edit-lottery" data-key="\${esc(item.day_key)}">Editar</button>
+          </td>
+        </tr>\`;
+      }).join('');
+    }catch(e){
+      document.querySelector('#tbl-lotteries tbody').innerHTML = '<tr><td colspan="4">Error: '+esc(e.message)+'</td></tr>';
+    }
+  }
+
+  async function loadExecutions(){
+    try{
+      const r = await fetch('/api/raffles/executions?limit=50');
+      if(!r.ok) throw new Error('HTTP ' + r.status);
+      const d = await r.json();
+      const items = d.items || [];
+      const tb = document.querySelector('#tbl-execs tbody');
+      if(!items.length){
+        tb.innerHTML = '<tr><td colspan="12" class="muted">Sin ejecuciones registradas</td></tr>';
+        document.getElementById('rx-count').textContent = '';
+        return;
+      }
+      const badgeFor = (st) => {
+        const s = String(st || '').toUpperCase();
+        if(s === 'SUCCESS' || s === 'APROBADO' || s === 'ALREADY_APPROVED') return 'badge-o';
+        if(s === 'FAILED') return 'badge-f';
+        if(s === 'PROCESSING' || s === 'PENDING') return 'badge-p';
+        return 'badge-s';
+      };
+      tb.innerHTML = items.map(x => {
+        const fest = x.is_holiday ? ('Festivo' + (x.holiday_name ? ': ' + x.holiday_name : '')) : 'No festivo';
+        const lotInfo = esc(x.expected_lottery_code) + ' / ' + esc(x.selected_lottery_code || '-') + (x.selected_lottery_name ? (' (' + esc(x.selected_lottery_name) + ')') : '');
+        const detail = x.overall_status === 'FAILED'
+          ? ((x.failed_stage ? '[' + x.failed_stage + '] ' : '') + (x.error_message || x.superflex_message || 'Error'))
+          : (x.superflex_message || 'OK');
+        return \`<tr>
+          <td>\${esc((x.created_at||'').replace('T',' '))}</td>
+          <td>\${esc(x.execution_date)}</td>
+          <td><strong>\${esc(x.company)}</strong></td>
+          <td>\${esc(x.raffle_name)} <span class="muted">(\${esc(x.short_name)})</span></td>
+          <td>\${esc(x.day_of_week)} · \${esc(fest)}</td>
+          <td>\${lotInfo}</td>
+          <td><span class="\${badgeFor(x.lottery_selection_status)}">\${esc(x.lottery_selection_status)}</span></td>
+          <td><span class="\${badgeFor(x.creation_status)}">\${esc(x.creation_status)}</span></td>
+          <td><span class="\${badgeFor(x.configuration_status)}">\${esc(x.configuration_status)}</span></td>
+          <td><span class="\${badgeFor(x.approval_status)}">\${esc(x.approval_status)}</span></td>
+          <td><span class="\${badgeFor(x.overall_status)}">\${esc(x.overall_status)}</span></td>
+          <td class="muted">\${esc(detail)}</td>
+        </tr>\`;
+      }).join('');
+      document.getElementById('rx-count').textContent = (d.total || items.length) + ' ejecución(es)';
+    }catch(e){
+      document.querySelector('#tbl-execs tbody').innerHTML = '<tr><td colspan="12">Error: '+esc(e.message)+'</td></tr>';
+    }
+  }
+
+  document.querySelector('#tbl-lotteries tbody').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-action="edit-lottery"]');
+    if(!btn) return;
+    openLotteryEdit(btn.getAttribute('data-key'));
+  });
+
+  document.getElementById('rl-edit-cancel').addEventListener('click', () => {
+    document.getElementById('rl-edit-box').style.display = 'none';
+  });
+
+  document.getElementById('f-edit-lottery').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const dayKey = document.getElementById('rl-edit-key').value;
+    const rawCode = String(document.getElementById('rl-edit-code').value || '').trim();
+    const active = document.getElementById('rl-edit-active').value === '1';
+    if(!/^\\d+$/.test(rawCode) || Number(rawCode) <= 0){
+      showMsg('rl-msg', 'El código de lotería debe ser numérico positivo mayor que cero.', false);
+      return;
+    }
+    try{
+      const r = await fetch('/api/raffles/lotteries/' + encodeURIComponent(dayKey), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lottery_code: Number(rawCode), active })
+      });
+      const d = await r.json().catch(() => ({}));
+      if(!r.ok){
+        showMsg('rl-msg', d.error || ('Error HTTP ' + r.status), false);
+        return;
+      }
+      showMsg('rl-msg', d.message || 'Configuración actualizada correctamente.', true);
+      document.getElementById('rl-edit-box').style.display = 'none';
+      await loadLotteries();
+    }catch(e){
+      showMsg('rl-msg', 'Error guardando configuración: ' + e.message, false);
+    }
+  });
+
+  const rxDateInp = document.getElementById('rx-date');
+  if(rxDateInp && typeof TransferPicker !== 'undefined'){
+    TransferPicker.date(rxDateInp);
+  }
+
+  document.getElementById('f-exec-raffle').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const btn = document.getElementById('rx-submit');
+    btn.disabled = true;
+    btn.textContent = 'Ejecutando...';
+    showMsg('rx-msg', 'Ejecutando creación y aprobación en SuperFlex, por favor espera...', true);
+    try{
+      const payload = {
+        date: String(rxDateInp.value || '').trim() || undefined,
+        company: document.getElementById('rx-company').value
+      };
+      const r = await fetch('/api/raffles/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const d = await r.json().catch(() => ({}));
+      if(!r.ok && r.status !== 207){
+        showMsg('rx-msg', d.error || ('Error HTTP ' + r.status), false);
+      }else if(d.ok){
+        showMsg('rx-msg', 'Proceso completado correctamente en SuperFlex.', true);
+      }else{
+        showMsg('rx-msg', 'El proceso finalizó con novedades; revise el registro de ejecuciones.', false);
+      }
+      await loadExecutions();
+    }catch(e){
+      showMsg('rx-msg', 'Error ejecutando proceso: ' + e.message, false);
+    }finally{
+      btn.disabled = false;
+      btn.textContent = 'Crear y aprobar rifa';
+    }
+  });
+
+  loadLotteries();
+  loadExecutions();
+  setInterval(loadExecutions, 15000);
+  </script>`;
+  return layout('Loterías Rifas y Tómbolas', body, 'rifas', auth);
+}
+
 module.exports = {
   renderDashboard,
   renderHistory,
@@ -954,6 +1229,7 @@ module.exports = {
   renderSchedules,
   renderScheduleNew,
   renderSuperflex,
+  renderRaffleLotteries,
   renderLogin,
   layout,
 };

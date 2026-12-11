@@ -16,6 +16,7 @@ const {
   renderSchedules,
   renderScheduleNew,
   renderSuperflex,
+  renderRaffleLotteries,
 } = require('./views');
 
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
@@ -251,6 +252,10 @@ function createApp() {
   app.get('/superflex', requirePageRole('admin'), (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.send(renderSuperflex(req.auth));
+  });
+  app.get('/rifas-loterias', requirePageRole('admin'), (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(renderRaffleLotteries(req.auth));
   });
 
   // Programación de traslados (admin y scheduler)

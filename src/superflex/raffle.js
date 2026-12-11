@@ -1152,6 +1152,101 @@ async function configureMinQuantityModal(page, payload) {
   return { ok: true };
 }
 
+async function saveOrUpdateRaffleForm(page, mode = 'guardar') {
+  let saveApiResp = null;
+  const onSaveRes = async (res) => {
+    try {
+      const u = res.url();
+      if (!u.includes('/api-admin-ms-rifas-tombolas/')) return;
+      const m = res.request().method();
+      if ((m === 'POST' || m === 'PUT') && !/listar|consultar/i.test(u)) {
+        const json = await res.json().catch(() => null);
+        saveApiResp = { status: res.status(), url: u, json };
+      }
+    } catch (_) {}
+  };
+  page.on('response', onSaveRes);
+  try {
+    await dismissToasts(page);
+    const primaryLabel = mode === 'actualizar' ? sel.BUTTONS.actualizar : sel.BUTTONS.guardar;
+    let btnRes = await clickControlByText(page, primaryLabel);
+    if (!btnRes.ok && mode === 'actualizar') {
+      btnRes = await clickControlByText(page, sel.BUTTONS.guardar);
+    }
+    if (!btnRes.ok && mode === 'guardar') {
+      btnRes = await clickControlByText(page, sel.BUTTONS.crear);
+    }
+    if (!btnRes.ok) {
+      return { ok: false, notFound: true, error: `No se encontró el botón ${primaryLabel} en el formulario.` };
+    }
+    await browser.waitMs(2500);
+    await waitForSpinnersGone(page, 10000);
+  } finally {
+    page.off('response', onSaveRes);
+  }
+
+  const toasts = await readToasts(page);
+  const errToast = toasts.find((t) => t.isError);
+  if (errToast || (saveApiResp && saveApiResp.status >= 400)) {
+    const msg =
+      (errToast && errToast.text) ||
+      (saveApiResp && saveApiResp.json && saveApiResp.json.mensaje) ||
+      `HTTP ${saveApiResp && saveApiResp.status}`;
+    return { ok: false, superflexMessage: msg, toasts, error: msg };
+  }
+  return {
+    ok: true,
+    superflexMessage:
+      (saveApiResp && saveApiResp.json && saveApiResp.json.mensaje) ||
+      toasts.map((t) => t.text).join(' | ') ||
+      null,
+    toasts,
+  };
+}
+
+async function openPendingRaffleForEdit(page, payload) {
+  if (sel.MENU.formularioUrlRe.test(page.url() || '')) {
+    return { ok: true, alreadyInForm: true };
+  }
+  await navigateToRafflesModule(page, sel.MENU.solicitud);
+  await checkExistingRaffleOnList(page, payload);
+  const clickedEdit = await page.evaluate((fechaTarget, nombreTarget) => {
+    const normalize = (v) =>
+      String(v || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toUpperCase();
+    const rows = Array.from(document.querySelectorAll('table tbody tr'));
+    const match =
+      rows.find((tr) => {
+        const tds = Array.from(tr.querySelectorAll('td')).map((td) => td.innerText.trim());
+        return tds[1] === fechaTarget && normalize(tds[4]) === normalize(nombreTarget);
+      }) ||
+      rows.find((tr) => {
+        const tds = Array.from(tr.querySelectorAll('td')).map((td) => td.innerText.trim());
+        return tds[1] === fechaTarget && normalize(tds[7]) === 'PENDIENTE';
+      });
+    if (!match) return false;
+    const btn =
+      match.querySelector('button .pi-pencil, button .fa-pencil, button .fa-edit')?.closest('button') ||
+      match.querySelector('button, a');
+    if (btn) {
+      btn.click();
+      return true;
+    }
+    return false;
+  }, payload.fechaActivacion, payload.nombre);
+
+  if (!clickedEdit) {
+    return { ok: false, error: 'No se pudo reabrir la solicitud PENDIENTE para configurar cantidad mínima.' };
+  }
+  await browser.waitMs(2000);
+  await waitForSpinnersGone(page, 8000);
+  return { ok: true };
+}
+
 async function approvePendingRaffle(page, payload) {
   await navigateToRafflesModule(page, sel.MENU.aprobacion);
   await waitForSpinnersGone(page, 8000);
@@ -1602,59 +1697,9 @@ async function executeCreateAndApproveRaffle({ payload, deps = {} }) {
       };
     }
 
-    // 5) Cantidad Mínima de Venta Por Jerarquía
-    const cantRes = await configureMinQuantityModal(page, payload);
-    if (!cantRes.ok) {
-      return {
-        ok: false,
-        company,
-        mac,
-        selectedLotteryCode: selectedLottery ? selectedLottery.code : null,
-        selectedLotteryName: selectedLottery ? selectedLottery.name : null,
-        failedStage: 'MIN_QUANTITY_CONFIGURATION',
-        error: cantRes.error,
-        stages: {
-          lotterySelection: 'SUCCESS',
-          creation: 'FAILED',
-          configuration: 'FAILED',
-          approval: 'PENDING',
-        },
-      };
-    }
-
-    // 6) Guardar solicitud
-    let saveApiResp = null;
-    const onSaveRes = async (res) => {
-      try {
-        const u = res.url();
-        if (!u.includes('/api-admin-ms-rifas-tombolas/')) return;
-        const m = res.request().method();
-        if ((m === 'POST' || m === 'PUT') && !/listar|consultar/i.test(u)) {
-          const json = await res.json().catch(() => null);
-          saveApiResp = { status: res.status(), url: u, json };
-        }
-      } catch (_) {}
-    };
-    page.on('response', onSaveRes);
-    try {
-      await dismissToasts(page);
-      const saveBtn = await clickControlByText(page, sel.BUTTONS.guardar);
-      if (!saveBtn.ok) {
-        throw new Error('No se encontró el botón Guardar en el formulario.');
-      }
-      await browser.waitMs(2500);
-      await waitForSpinnersGone(page, 10000);
-    } finally {
-      page.off('response', onSaveRes);
-    }
-
-    const saveToasts = await readToasts(page);
-    const saveErrToast = saveToasts.find((t) => t.isError);
-    if (saveErrToast || (saveApiResp && saveApiResp.status >= 400)) {
-      const msg =
-        (saveErrToast && saveErrToast.text) ||
-        (saveApiResp && saveApiResp.json && saveApiResp.json.mensaje) ||
-        `HTTP ${saveApiResp && saveApiResp.status}`;
+    // 5) Primer guardado: registrar solicitud antes de Cantidad Mínima
+    const firstSaveRes = await saveOrUpdateRaffleForm(page, 'guardar');
+    if (!firstSaveRes.ok) {
       return {
         ok: false,
         company,
@@ -1662,8 +1707,8 @@ async function executeCreateAndApproveRaffle({ payload, deps = {} }) {
         selectedLotteryCode: selectedLottery ? selectedLottery.code : null,
         selectedLotteryName: selectedLottery ? selectedLottery.name : null,
         failedStage: 'SAVE',
-        superflexMessage: msg,
-        error: `SuperFlex no permitió guardar la rifa: ${msg}`,
+        superflexMessage: firstSaveRes.superflexMessage || firstSaveRes.error,
+        error: `SuperFlex no permitió guardar la rifa: ${firstSaveRes.error}`,
         stages: {
           lotterySelection: 'SUCCESS',
           creation: 'FAILED',
@@ -1673,7 +1718,71 @@ async function executeCreateAndApproveRaffle({ payload, deps = {} }) {
       };
     }
 
-    // Verificar existencia tras guardar
+    // Reabrir en modo edición si SuperFlex redirigió al listado tras Guardar
+    const editReady = await openPendingRaffleForEdit(page, payload);
+    if (!editReady.ok) {
+      return {
+        ok: false,
+        company,
+        mac,
+        selectedLotteryCode: selectedLottery ? selectedLottery.code : null,
+        selectedLotteryName: selectedLottery ? selectedLottery.name : null,
+        failedStage: 'MIN_QUANTITY_CONFIGURATION',
+        superflexMessage: firstSaveRes.superflexMessage || null,
+        error: editReady.error,
+        stages: {
+          lotterySelection: 'SUCCESS',
+          creation: 'SUCCESS',
+          configuration: 'FAILED',
+          approval: 'PENDING',
+        },
+      };
+    }
+
+    // 6) Cantidad Mínima de Venta Por Jerarquía (requiere solicitud previamente registrada)
+    const cantRes = await configureMinQuantityModal(page, payload);
+    if (!cantRes.ok) {
+      const toasts = await readToasts(page);
+      return {
+        ok: false,
+        company,
+        mac,
+        selectedLotteryCode: selectedLottery ? selectedLottery.code : null,
+        selectedLotteryName: selectedLottery ? selectedLottery.name : null,
+        failedStage: 'MIN_QUANTITY_CONFIGURATION',
+        superflexMessage: toasts.map((t) => t.text).join(' | ') || firstSaveRes.superflexMessage || null,
+        error: cantRes.error,
+        stages: {
+          lotterySelection: 'SUCCESS',
+          creation: 'SUCCESS',
+          configuration: 'FAILED',
+          approval: 'PENDING',
+        },
+      };
+    }
+
+    // 7) Actualizar solicitud tras configurar Cantidad Mínima (si hay botón Actualizar/Guardar activo)
+    const updateSaveRes = await saveOrUpdateRaffleForm(page, 'actualizar');
+    if (!updateSaveRes.ok && !updateSaveRes.notFound) {
+      return {
+        ok: false,
+        company,
+        mac,
+        selectedLotteryCode: selectedLottery ? selectedLottery.code : null,
+        selectedLotteryName: selectedLottery ? selectedLottery.name : null,
+        failedStage: 'UPDATE',
+        superflexMessage: updateSaveRes.superflexMessage || updateSaveRes.error,
+        error: `SuperFlex rechazó la actualización tras configurar cantidad mínima: ${updateSaveRes.error}`,
+        stages: {
+          lotterySelection: 'SUCCESS',
+          creation: 'SUCCESS',
+          configuration: 'FAILED',
+          approval: 'PENDING',
+        },
+      };
+    }
+
+    // Verificar existencia tras guardar/actualizar
     await navigateToRafflesModule(page, sel.MENU.solicitud);
     const savedRow = await checkExistingRaffleOnList(page, payload);
     if (!savedRow) {
@@ -1684,7 +1793,7 @@ async function executeCreateAndApproveRaffle({ payload, deps = {} }) {
         selectedLotteryCode: selectedLottery ? selectedLottery.code : null,
         selectedLotteryName: selectedLottery ? selectedLottery.name : null,
         failedStage: 'SAVE_VERIFICATION',
-        superflexMessage: saveToasts.map((t) => t.text).join(' | ') || null,
+        superflexMessage: (updateSaveRes && updateSaveRes.superflexMessage) || firstSaveRes.superflexMessage || null,
         error: 'No se pudo confirmar que la rifa recién guardada exista en el listado.',
         stages: {
           lotterySelection: 'SUCCESS',
@@ -1695,7 +1804,7 @@ async function executeCreateAndApproveRaffle({ payload, deps = {} }) {
       };
     }
 
-    // 7) Aprobación de Rifas y Tómbolas
+    // 8) Aprobación de Rifas y Tómbolas
     const apprRes = await approvePendingRaffle(page, payload);
     if (!apprRes.ok) {
       return {
@@ -1724,7 +1833,7 @@ async function executeCreateAndApproveRaffle({ payload, deps = {} }) {
       raffleId: apprRes.raffleId || savedRow.id || null,
       selectedLotteryCode: selectedLottery ? selectedLottery.code : String(payload.expectedLotteryCode),
       selectedLotteryName: selectedLottery ? selectedLottery.name : null,
-      superflexMessage: apprRes.superflexMessage || saveToasts.map((t) => t.text).join(' | ') || 'OK',
+      superflexMessage: apprRes.superflexMessage || (updateSaveRes && updateSaveRes.superflexMessage) || firstSaveRes.superflexMessage || 'OK',
       stages: {
         lotterySelection: 'SUCCESS',
         creation: 'SUCCESS',

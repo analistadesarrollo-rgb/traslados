@@ -24,6 +24,7 @@ module.exports = {
     adicionar: 'Adicionar',
     confirmar: 'Confirmar',
     guardar: 'Guardar',
+    actualizar: 'Actualizar',
     cancelar: 'Cancelar',
   },
   FORM: {

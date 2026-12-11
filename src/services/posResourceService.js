@@ -77,8 +77,6 @@ function buildSuccessReply(data) {
       `ℹ️ El Punto de Venta ${data.posId} ya se encuentra configurado en modo ${mode}.`,
       '',
       `Empresa: ${data.company}`,
-      `Componente: ${TARGET_COMPONENT}`,
-      `Acceso actual: ${data.newUrl}`,
       'No fue necesario realizar modificaciones.',
     ].join('\n');
   }
@@ -87,9 +85,6 @@ function buildSuccessReply(data) {
     '',
     `Empresa: ${data.company}`,
     `Punto de Venta: ${data.posId}`,
-    `Componente: ${TARGET_COMPONENT}`,
-    `URL anterior: ${data.previousUrl || '-'}`,
-    `URL nueva: ${data.newUrl || '-'}`,
   ].join('\n');
 }
 

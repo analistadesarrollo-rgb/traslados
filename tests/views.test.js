@@ -94,4 +94,10 @@ test('todos los scripts inline de las vistas tienen sintaxis JS válida y regex 
     dashHtml.includes('.replace(/^whatsapp\\./,\'\')'),
     'renderDashboard debe renderizar el regex de whatsapp. con punto escapado'
   );
+
+  const rafflesHtml = renderRaffleLotteries(admin);
+  assert.ok(
+    rafflesHtml.includes('function esc('),
+    'renderRaffleLotteries debe definir function esc() para renderizar tablas y resumen'
+  );
 });

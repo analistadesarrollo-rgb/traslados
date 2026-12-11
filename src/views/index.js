@@ -1038,6 +1038,7 @@ function renderRaffleLotteries(auth) {
   </div>
 
   <script>
+  function esc(s){ return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   function showMsg(id, txt, ok){
     const el = document.getElementById(id);
     if(!el) return;

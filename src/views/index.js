@@ -878,6 +878,38 @@ function renderSuperflex(auth) {
     <p class="muted" id="p-count"></p>
   </div>
 
+  <div class="section">
+    <h2>Historial de cambios Recursos POS (Módem / Radio / Operadores)</h2>
+    <div class="filters">
+      <select id="pr-company">
+        <option value="">Todas las empresas</option>
+        <option value="SERVIRED">SERVIRED</option>
+        <option value="MULTIRED">MULTIRED</option>
+      </select>
+      <select id="pr-op">
+        <option value="">Todas las operaciones</option>
+        <option value="MODEM">Módem</option>
+        <option value="RADIO">Radio</option>
+        <option value="CLARO">Claro</option>
+        <option value="MOVISTAR">Movistar</option>
+        <option value="TIGO">Tigo</option>
+      </select>
+      <select id="pr-status">
+        <option value="">Todos los estados</option>
+        <option value="SUCCESS">Exitoso</option>
+        <option value="FAILED">Fallido</option>
+        <option value="PROCESSING">En proceso</option>
+        <option value="PENDING">Pendiente</option>
+      </select>
+      <input id="pr-pos" placeholder="Id Punto de Venta">
+      <button class="btn" onclick="loadPosResources()">Filtrar</button>
+    </div>
+    <table id="tbl-pos-res"><thead><tr>
+      <th>Fecha</th><th>Empresa</th><th>Solicitante</th><th>Id PDV</th><th>Operación</th><th>Cambio realizado</th><th>Estado</th><th>Detalle / Error</th>
+    </tr></thead><tbody><tr><td colspan="8" class="muted">cargando...</td></tr></tbody></table>
+    <p class="muted" id="pr-count"></p>
+  </div>
+
   <script>
   function esc(v){ return String(v==null?'':v).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   async function loadMacs(){
@@ -939,9 +971,55 @@ function renderSuperflex(auth) {
       document.querySelector('#tbl-pap tbody').innerHTML = '<tr><td colspan="8">Error: '+esc(e.message)+'</td></tr>';
     }
   }
-  loadMacs(); loadHistory();
+  async function loadPosResources(){
+    const qs = new URLSearchParams();
+    const company = document.getElementById('pr-company').value;
+    const operation = document.getElementById('pr-op').value;
+    const status = document.getElementById('pr-status').value;
+    const posId = document.getElementById('pr-pos').value.trim();
+    if(company) qs.set('company', company);
+    if(operation) qs.set('operation', operation);
+    if(status) qs.set('status', status);
+    if(posId) qs.set('pos_id', posId);
+    qs.set('limit', '100');
+    try{
+      const r = await fetch('/api/pos-resources?'+qs); if(!r.ok) throw new Error(r.status);
+      const d = await r.json();
+      const tb = document.querySelector('#tbl-pos-res tbody');
+      if(!d.items.length){
+        tb.innerHTML = '<tr><td colspan="8" class="muted">Sin registros</td></tr>';
+        document.getElementById('pr-count').textContent = '';
+        return;
+      }
+      tb.innerHTML = d.items.map(x => {
+        const badge = x.status==='SUCCESS'?'badge-o' : x.status==='FAILED'?'badge-f' : x.status==='PROCESSING'?'badge-p':'badge-s';
+        const caller = esc(x.caller_label || '-') + (x.phone_number ? '<br><span class="muted">'+esc(x.phone_number)+'</span>' : '');
+        const changeHtml = (x.previous_url || x.new_url)
+          ? ('<div style="font-size:12px"><span class="muted">De:</span> <code>' + esc(x.previous_url || '-') + '</code><br><span class="muted">A:</span> <code>' + esc(x.new_url || '-') + '</code></div>')
+          : '<span class="muted">-</span>';
+        const detail = x.status === 'FAILED'
+          ? (x.error_message || x.error_code || 'Error')
+          : (x.already_configured ? 'Ya configurado (sin cambios)' : (x.confirm_save_status || 'Guardado y verificado'));
+        return \`<tr>
+          <td>\${esc((x.created_at||'').replace('T',' '))}</td>
+          <td><strong>\${esc(x.company||'-')}</strong></td>
+          <td>\${caller}</td>
+          <td><strong>\${esc(x.pos_id||'-')}</strong></td>
+          <td><span class="badge-s">\${esc(x.operation||'-')}</span></td>
+          <td>\${changeHtml}</td>
+          <td><span class="\${badge}">\${esc(x.status)}</span></td>
+          <td class="muted">\${esc(detail)}</td>
+        </tr>\`;
+      }).join('');
+      document.getElementById('pr-count').textContent = d.total + ' registro(s)';
+    }catch(e){
+      document.querySelector('#tbl-pos-res tbody').innerHTML = '<tr><td colspan="8">Error: '+esc(e.message)+'</td></tr>';
+    }
+  }
+  loadMacs(); loadHistory(); loadPosResources();
   setInterval(loadMacs, 10000);
   setInterval(loadHistory, 10000);
+  setInterval(loadPosResources, 10000);
   </script>`;
   return layout('SuperFlex y Papelería', body, 'superflex', auth);
 }

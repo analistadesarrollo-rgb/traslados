@@ -59,8 +59,10 @@ test('renderDashboard y renderSuperflex muestran direcciones MAC e historial de 
   assert.match(sf, /Direcciones MAC configuradas por empresa/);
   assert.match(sf, /id="tbl-macs"/);
   assert.match(sf, /id="tbl-pap"/);
+  assert.match(sf, /id="tbl-pos-res"/);
   assert.match(sf, /\/api\/superflex\/macs/);
   assert.match(sf, /\/api\/papeleria/);
+  assert.match(sf, /\/api\/pos-resources/);
 });
 
 test('todos los scripts inline de las vistas tienen sintaxis JS válida y regex de QR correcto', () => {

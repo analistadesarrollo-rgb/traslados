@@ -14,6 +14,7 @@ const repo = require('../src/database/repository');
 const validation = require('../src/services/posResourceValidation');
 const posResourceService = require('../src/services/posResourceService');
 const { handleIncomingMessage } = require('../src/whatsapp/handlers');
+const { createApp } = require('../src/app');
 const { createWorkerApp } = require('../src/superflex/workerServer');
 const { findComponentRow, findPrincipalRow, samePosPrefix } = require('../src/superflex/posResource');
 
@@ -494,6 +495,66 @@ test('workerServer expone POST /pos-resource/change protegido por x-internal-tok
     assert.equal(json.ok, true);
     assert.equal(receivedOpts.posId, '17445');
     assert.equal(receivedOpts.operation, 'CLARO');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('API GET /api/pos-resources expone solicitante, PDV y cambio realizado solo para admin', async () => {
+  repo.addAllowedNumber('3152859925', 'Brayan Rojas - SERVIRED TI');
+  repo.createPosResourceRequest({
+    message_id: 'API-POS-1',
+    phone_number: '573152859925',
+    contact_label: 'Brayan Rojas - SERVIRED TI',
+    company: 'SERVIRED',
+    operation: 'CLARO',
+    pos_id: '17445',
+    component_name: 'MF-URL-PRINCIPAL + MF-URL-SECUNDARIA',
+    previous_url: 'MF-URL-PRINCIPAL=https://prod-superflex-pos.codesa.com.co:44332',
+    new_url: 'MF-URL-PRINCIPAL=http://172.19.12.251:45332',
+    status: 'SUCCESS',
+    confirm_save_status: 'HTTP_200 | HTTP_200',
+  });
+  repo.createPosResourceRequest({
+    message_id: 'API-POS-2',
+    phone_number: '573189476198',
+    contact_label: 'Cebastian - MULTIRED TI',
+    company: 'MULTIRED',
+    operation: 'MODEM',
+    pos_id: '19996',
+    status: 'FAILED',
+    error_code: 'UNEXPECTED_URL',
+    error_message: 'URL inesperada',
+  });
+
+  const app = createApp();
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const authHeader = 'Basic ' + Buffer.from('admin:adminpass-test').toString('base64');
+
+  try {
+    const rUnauth = await fetch(`http://127.0.0.1:${port}/api/pos-resources`);
+    assert.equal(rUnauth.status, 401);
+
+    const rAll = await fetch(`http://127.0.0.1:${port}/api/pos-resources`, {
+      headers: { Authorization: authHeader },
+    });
+    assert.equal(rAll.status, 200);
+    const jAll = await rAll.json();
+    assert.equal(jAll.total, 2);
+    assert.equal(jAll.items.length, 2);
+
+    const rFilt = await fetch(
+      `http://127.0.0.1:${port}/api/pos-resources?company=SERVIRED&operation=CLARO&pos_id=17445`,
+      { headers: { Authorization: authHeader } }
+    );
+    assert.equal(rFilt.status, 200);
+    const jFilt = await rFilt.json();
+    assert.equal(jFilt.total, 1);
+    assert.equal(jFilt.items[0].caller_label, 'Brayan Rojas - SERVIRED TI');
+    assert.equal(jFilt.items[0].pos_id, '17445');
+    assert.match(jFilt.items[0].new_url, /172\.19\.12\.251:45332/);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

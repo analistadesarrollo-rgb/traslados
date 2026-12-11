@@ -86,6 +86,7 @@ router.get('/superflex/macs', requireAuth, requireRole('admin'), superflexContro
 router.get('/papeleria', requireAuth, requireRole('admin'), superflexController.listHistory);
 router.get('/password-resets', requireAuth, requireRole('admin'), superflexController.listPasswordResetHistory);
 router.get('/paper-alerts', requireAuth, requireRole('admin'), superflexController.listPaperAlerts);
+router.get('/pos-resources', requireAuth, requireRole('admin'), superflexController.listPosResources);
 
 // Loterías, Rifas y Tómbolas (solo admin)
 router.get('/raffles/lotteries', requireAuth, requireRole('admin'), rafflesController.listLotteries);

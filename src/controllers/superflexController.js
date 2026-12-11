@@ -80,9 +80,36 @@ function listPaperAlerts(req, res) {
   });
 }
 
+function listPosResources(req, res) {
+  const { page = 1, limit = 50, company, status, pos_id, operation } = req.query;
+  const parsedLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  const offset = (Math.max(1, Number(page) || 1) - 1) * parsedLimit;
+  const filters = {
+    company: company ? String(company).trim().toUpperCase() : undefined,
+    status: status ? String(status).trim().toUpperCase() : undefined,
+    posId: pos_id ? String(pos_id).trim() : undefined,
+    operation: operation ? String(operation).trim().toUpperCase() : undefined,
+  };
+  const labelMap = repo.listAllowedNumbersMap();
+  const items = repo
+    .listPosResourceRequests({ ...filters, limit: parsedLimit, offset })
+    .map((item) => {
+      const label = labelMap.get(repo.normalizePhoneKey(item.phone_number)) || null;
+      return {
+        ...item,
+        caller_label: label || item.contact_label || item.phone_number || '-',
+      };
+    });
+  res.json({
+    items,
+    total: repo.countPosResourceRequests(filters),
+  });
+}
+
 module.exports = {
   listMacs,
   listHistory,
   listPasswordResetHistory,
   listPaperAlerts,
+  listPosResources,
 };

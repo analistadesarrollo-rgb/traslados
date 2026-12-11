@@ -128,7 +128,7 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 
 - El frontend es HTML/CSS/JS embebido (`src/views/index.js`) servido por Express; `public/picker.js` para selección de fecha/hora.
 - Páginas: `/`, `/dashboard`, `/history`, `/history/:id`, `/numbers`, `/users`, `/superflex`, `/rifas-loterias`, `/schedules`, `/schedules/new`, `/login`, `/logout`.
-- API REST (`/api`): `me`, `dashboard`, `history`, `history/:id`, `qr`, `allowed-numbers` (CRUD), `users` (CRUD), `superflex/macs`, `papeleria`, `password-resets`, `paper-alerts`, `raffles/lotteries`, `raffles/executions`, `raffles/execute`, `schedules` (CRUD + cancel), `health` (público).
+- API REST (`/api`): `me`, `dashboard`, `history`, `history/:id`, `qr`, `allowed-numbers` (CRUD), `users` (CRUD), `superflex/macs`, `papeleria`, `password-resets`, `paper-alerts`, `pos-resources`, `raffles/lotteries`, `raffles/executions`, `raffles/execute`, `schedules` (CRUD + cancel), `health` (público).
 - Autenticación API: cookie de sesión o Basic Auth; mutaciones `/api/*` validan Origin/Referer.
 
 ## 8. Base de datos (SQLite) — entidades principales

@@ -1737,9 +1737,8 @@ function updatePosResourceRequest(id, fields = {}) {
   return res.changes > 0;
 }
 
-function listPosResourceRequests(opts = {}) {
-  const db = getDb();
-  const { limit = 50, offset = 0, company, posId, status } = opts;
+function buildPosResourceWhere(opts = {}) {
+  const { company, posId, status, operation } = opts;
   const where = [];
   const params = [];
   if (company) {
@@ -1754,12 +1753,34 @@ function listPosResourceRequests(opts = {}) {
     where.push('status = ?');
     params.push(String(status).trim().toUpperCase());
   }
-  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  if (operation) {
+    where.push('operation = ?');
+    params.push(String(operation).trim().toUpperCase());
+  }
+  return {
+    whereSql: where.length ? `WHERE ${where.join(' AND ')}` : '',
+    params,
+  };
+}
+
+function listPosResourceRequests(opts = {}) {
+  const db = getDb();
+  const { limit = 50, offset = 0 } = opts;
+  const { whereSql, params } = buildPosResourceWhere(opts);
   return db
     .prepare(
       `SELECT * FROM pos_resource_requests ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`
     )
     .all(...params, limit, offset);
+}
+
+function countPosResourceRequests(opts = {}) {
+  const db = getDb();
+  const { whereSql, params } = buildPosResourceWhere(opts);
+  const row = db
+    .prepare(`SELECT COUNT(*) AS c FROM pos_resource_requests ${whereSql}`)
+    .get(...params);
+  return row ? row.c : 0;
 }
 
 function recoverStalePosResourceRequests() {
@@ -1876,5 +1897,6 @@ module.exports = {
   findPosResourceRequestByMessageId,
   updatePosResourceRequest,
   listPosResourceRequests,
+  countPosResourceRequests,
   recoverStalePosResourceRequests,
 };

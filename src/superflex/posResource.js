@@ -7,7 +7,7 @@ const browser = require('./browser');
 const session = require('./session');
 const trayClient = require('./trayClient');
 const errors = require('./errors');
-const { computeTargetAccessUrl } = require('../services/posResourceValidation');
+const { computeTargetUrlsPlan } = require('../services/posResourceValidation');
 
 /**
  * Automatización Puppeteer en SuperFlex 2.0 (Administración -> Recursos POS)
@@ -327,21 +327,30 @@ async function readMainPosTable(page) {
   });
 }
 
-function findPrincipalRow(rows, posId) {
+function findComponentRow(rows, posId, componentName) {
+  const targetComp = String(componentName || '').trim().toUpperCase();
   return rows.find((r) => {
-    // Columnas esperadas con permisos: ["", "Punto Venta", "Componente", "Acceso"]
-    // Si no hubiera columna radio, cells tiene 3 elementos. Detectamos por contenido:
     const hasRadioCol = r.cells.length >= 4 || r.hasRadio;
     const posCol = hasRadioCol ? r.cells[1] : r.cells[0];
     const compCol = hasRadioCol ? r.cells[2] : r.cells[1];
     return (
-      String(compCol || '').trim().toUpperCase() === sel.TARGET_COMPONENT &&
+      String(compCol || '').trim().toUpperCase() === targetComp &&
       samePosPrefix(posCol, posId)
     );
   });
 }
 
-async function selectPrincipalAndOpenEdit(page, rowIndex) {
+function findPrincipalRow(rows, posId) {
+  return findComponentRow(rows, posId, sel.TARGET_COMPONENT);
+}
+
+function extractRowAccessUrl(row) {
+  if (!row || !Array.isArray(row.cells)) return '';
+  const hasRadioCol = row.cells.length >= 4 || row.hasRadio;
+  return String((hasRadioCol ? row.cells[3] : row.cells[2]) || '').trim();
+}
+
+async function selectComponentAndOpenEdit(page, rowIndex, componentName) {
   const clicked = await page.evaluate((idx) => {
     const tr = document.querySelectorAll('table tbody tr')[idx];
     if (!tr) return false;
@@ -352,7 +361,11 @@ async function selectPrincipalAndOpenEdit(page, rowIndex) {
   }, rowIndex);
 
   if (!clicked) {
-    return { ok: false, errorCode: 'RADIO_SELECT_FAILED', error: 'No se pudo seleccionar el registro MF-URL-PRINCIPAL.' };
+    return {
+      ok: false,
+      errorCode: 'RADIO_SELECT_FAILED',
+      error: `No se pudo seleccionar el registro ${componentName}.`,
+    };
   }
   await browser.waitMs(600);
 
@@ -361,7 +374,7 @@ async function selectPrincipalAndOpenEdit(page, rowIndex) {
     return {
       ok: false,
       errorCode: 'EDIT_BUTTON_NOT_FOUND',
-      error: 'No se encontró o habilitó el botón Editar para MF-URL-PRINCIPAL.',
+      error: `No se encontró o habilitó el botón Editar para ${componentName}.`,
     };
   }
 
@@ -559,8 +572,7 @@ async function clickSaveAndConfirm(page) {
   }
 }
 
-async function verifySavedAccessUrl(page, posId) {
-  // Tras guardar, SuperFlex regresa a la lista o permanece con botón Consultar.
+async function verifySavedUrls(page, posId, targets) {
   if (!sel.MENU.moduleUrlRe.test(page.url() || '')) {
     await navigateToRecursosPos(page);
   }
@@ -577,22 +589,102 @@ async function verifySavedAccessUrl(page, posId) {
   if (!selCheck.ok) return { ok: false, error: selCheck.error };
 
   const table = await readMainPosTable(page);
-  const row = findPrincipalRow(table.rows, posId);
-  if (!row) {
-    return { ok: false, error: `No se encontró ${sel.TARGET_COMPONENT} al verificar estado guardado.` };
+  const actualByComponent = {};
+  for (const t of targets) {
+    const row = findComponentRow(table.rows, posId, t.componentName);
+    if (!row) {
+      return {
+        ok: false,
+        error: `No se encontró ${t.componentName} al verificar estado guardado.`,
+      };
+    }
+    actualByComponent[t.componentName] = extractRowAccessUrl(row);
   }
-  const hasRadioCol = row.cells.length >= 4 || row.hasRadio;
-  const actualUrl = String((hasRadioCol ? row.cells[3] : row.cells[2]) || '').trim();
-  return { ok: true, actualUrl };
+  return { ok: true, actualByComponent, rows: table.rows };
+}
+
+async function editSingleComponent(page, { posId, rowIndex, target }) {
+  const { componentName, previousUrl, targetUrl } = target;
+
+  const openEdit = await selectComponentAndOpenEdit(page, rowIndex, componentName);
+  if (!openEdit.ok) return openEdit;
+
+  const formBefore = await readEditFormState(page);
+  if (!formBefore.hasPosInput || !formBefore.hasAccessInput) {
+    await clickControlByText(page, sel.BUTTONS.cancelar).catch(() => {});
+    return {
+      ok: false,
+      errorCode: 'EDIT_FORM_UNEXPECTED',
+      error: `El formulario de edición de ${componentName} no mostró los campos esperados.`,
+    };
+  }
+
+  const secondSearch = await searchAndSelectPos(page, posId, { waitForConsult: false });
+  if (!secondSearch.ok) {
+    await clickControlByText(page, sel.BUTTONS.cancelar).catch(() => {});
+    return {
+      ok: false,
+      errorCode: secondSearch.errorCode,
+      error: `Error confirmando Punto de Venta dentro de ${componentName}: ${secondSearch.error}`,
+    };
+  }
+
+  const formAfterPos = await readEditFormState(page);
+  if (!samePosPrefix(formAfterPos.posValue, posId)) {
+    await clickControlByText(page, sel.BUTTONS.cancelar).catch(() => {});
+    return {
+      ok: false,
+      errorCode: 'POS_CONFIRMATION_MISMATCH',
+      error: `El Punto de Venta cargado en ${componentName} (${formAfterPos.posValue}) no coincide con ${posId}.`,
+    };
+  }
+
+  const loadedAccess = String(formAfterPos.accessValue || '').trim().replace(/\/+$/, '');
+  if (loadedAccess.toLowerCase() !== String(previousUrl || '').trim().toLowerCase()) {
+    await clickControlByText(page, sel.BUTTONS.cancelar).catch(() => {});
+    return {
+      ok: false,
+      errorCode: 'UNEXPECTED_URL',
+      error: `El valor de Acceso (*) en ${componentName} (${loadedAccess}) no coincide con la tabla (${previousUrl}).`,
+    };
+  }
+
+  const setOk = await setAccessUrlInput(page, targetUrl);
+  if (!setOk) {
+    await clickControlByText(page, sel.BUTTONS.cancelar).catch(() => {});
+    return {
+      ok: false,
+      errorCode: 'ACCESS_INPUT_NOT_FOUND',
+      error: `No se pudo escribir la nueva URL en Acceso (*) de ${componentName}.`,
+    };
+  }
+
+  const formBeforeSave = await readEditFormState(page);
+  if (String(formBeforeSave.accessValue || '').trim() !== targetUrl) {
+    await clickControlByText(page, sel.BUTTONS.cancelar).catch(() => {});
+    return {
+      ok: false,
+      errorCode: 'ACCESS_INPUT_MISMATCH',
+      error: `El campo Acceso (*) de ${componentName} quedó con "${formBeforeSave.accessValue}" en lugar de "${targetUrl}".`,
+    };
+  }
+
+  const saveRes = await clickSaveAndConfirm(page);
+  return {
+    ...saveRes,
+    componentName,
+    previousUrl,
+    targetUrl,
+  };
 }
 
 /**
- * Ejecuta el cambio Módem <-> Radio para un Punto de Venta en la empresa configurada
- * de este worker (SERVIRED o MULTIRED).
+ * Ejecuta el cambio Módem / Radio / Operador (Claro, Movistar, Tigo) para un
+ * Punto de Venta en la empresa configurada de este worker (SERVIRED o MULTIRED).
  *
  * @param {object} opts
  * @param {string} opts.posId
- * @param {'MODEM'|'RADIO'} opts.operation
+ * @param {'MODEM'|'RADIO'|'CLARO'|'MOVISTAR'|'TIGO'} opts.operation
  * @param {string} [opts.messageId]
  */
 async function executePosResourceChange(opts = {}, deps = {}) {
@@ -608,6 +700,7 @@ async function executePosResourceChange(opts = {}, deps = {}) {
 
   let page = null;
   let mac = null;
+  let componentSummary = sel.TARGET_COMPONENT;
   let previousUrl = null;
   let newUrl = null;
   let firstSaveStatus = 'NOT_STARTED';
@@ -642,7 +735,7 @@ async function executePosResourceChange(opts = {}, deps = {}) {
         mac,
         posId,
         operation,
-        componentName: sel.TARGET_COMPONENT,
+        componentName: componentSummary,
         firstSaveStatus,
         confirmSaveStatus,
         errorCode: 'LOGIN_FAILED',
@@ -680,7 +773,7 @@ async function executePosResourceChange(opts = {}, deps = {}) {
         mac,
         posId,
         operation,
-        componentName: sel.TARGET_COMPONENT,
+        componentName: componentSummary,
         errorCode: 'COMPANY_MISMATCH',
         error: `La sesión de SuperFlex no corresponde a la empresa ${company}.`,
       };
@@ -693,7 +786,7 @@ async function executePosResourceChange(opts = {}, deps = {}) {
         mac,
         posId,
         operation,
-        componentName: sel.TARGET_COMPONENT,
+        componentName: componentSummary,
         errorCode: 'PERMISSION_DENIED',
         error: `El usuario de SuperFlex para ${company} no tiene permiso de actualización en Recursos POS.`,
       };
@@ -708,7 +801,7 @@ async function executePosResourceChange(opts = {}, deps = {}) {
         mac,
         posId,
         operation,
-        componentName: sel.TARGET_COMPONENT,
+        componentName: componentSummary,
         firstSaveStatus,
         confirmSaveStatus,
         errorCode: firstSearch.errorCode,
@@ -716,9 +809,11 @@ async function executePosResourceChange(opts = {}, deps = {}) {
       };
     }
 
-    // Paso 4: Localizar exclusivamente MF-URL-PRINCIPAL
-    const table = await readMainPosTable(page);
-    const principalRow = findPrincipalRow(table.rows, posId);
+    // Paso 4: Leer MF-URL-PRINCIPAL y MF-URL-SECUNDARIA y calcular plan de URLs
+    const initialTable = await readMainPosTable(page);
+    const principalRow = findComponentRow(initialTable.rows, posId, sel.TARGET_COMPONENT);
+    const secondaryRow = findComponentRow(initialTable.rows, posId, sel.SECONDARY_COMPONENT);
+
     if (!principalRow) {
       return {
         ok: false,
@@ -726,16 +821,21 @@ async function executePosResourceChange(opts = {}, deps = {}) {
         mac,
         posId,
         operation,
-        componentName: sel.TARGET_COMPONENT,
+        componentName: componentSummary,
         errorCode: 'COMPONENT_NOT_FOUND',
         error: `No se encontró el registro ${sel.TARGET_COMPONENT} para el Punto de Venta ${posId}.`,
       };
     }
 
-    const hasRadioCol = principalRow.cells.length >= 4 || principalRow.hasRadio;
-    previousUrl = String((hasRadioCol ? principalRow.cells[3] : principalRow.cells[2]) || '').trim();
+    const principalUrl = extractRowAccessUrl(principalRow);
+    const secondaryUrl = secondaryRow ? extractRowAccessUrl(secondaryRow) : null;
 
-    const urlPlan = computeTargetAccessUrl(previousUrl, company, operation);
+    const urlPlan = computeTargetUrlsPlan({
+      company,
+      operation,
+      principalUrl,
+      secondaryUrl,
+    });
     if (!urlPlan.ok) {
       return {
         ok: false,
@@ -743,8 +843,8 @@ async function executePosResourceChange(opts = {}, deps = {}) {
         mac,
         posId,
         operation,
-        componentName: sel.TARGET_COMPONENT,
-        previousUrl,
+        componentName: componentSummary,
+        previousUrl: urlPlan.previousUrl || principalUrl,
         newUrl: null,
         firstSaveStatus: 'SKIPPED',
         confirmSaveStatus: 'SKIPPED',
@@ -753,14 +853,17 @@ async function executePosResourceChange(opts = {}, deps = {}) {
       };
     }
 
-    newUrl = urlPlan.targetUrl;
+    componentSummary = urlPlan.componentSummary;
+    previousUrl = urlPlan.previousSummary;
+    newUrl = urlPlan.newSummary;
 
     if (urlPlan.alreadyConfigured) {
-      logger.info('MF-URL-PRINCIPAL ya tenía la configuración solicitada; omitiendo edición', {
+      logger.info('Recursos POS ya tenía la configuración solicitada; omitiendo edición', {
         company,
         posId,
         operation,
-        url: newUrl,
+        componentName: componentSummary,
+        newUrl,
       });
       return {
         ok: true,
@@ -769,211 +872,141 @@ async function executePosResourceChange(opts = {}, deps = {}) {
         mac,
         posId,
         operation,
-        componentName: sel.TARGET_COMPONENT,
+        componentName: componentSummary,
         previousUrl,
         newUrl,
         firstSaveStatus: 'NOT_NEEDED',
         confirmSaveStatus: 'NOT_NEEDED',
-        superflexMessage: `El registro ${sel.TARGET_COMPONENT} ya se encontraba configurado en ${newUrl}.`,
+        superflexMessage: `El Punto de Venta ${posId} ya se encontraba configurado para ${operation}.`,
       };
     }
 
-    // Paso 4b: Abrir edición de MF-URL-PRINCIPAL
-    const openEdit = await selectPrincipalAndOpenEdit(page, principalRow.i);
-    if (!openEdit.ok) {
-      return {
-        ok: false,
-        company,
-        mac,
-        posId,
-        operation,
-        componentName: sel.TARGET_COMPONENT,
-        previousUrl,
-        newUrl,
-        errorCode: openEdit.errorCode,
-        error: openEdit.error,
-      };
-    }
+    const pendingTargets = urlPlan.targets.filter((t) => !t.alreadyConfigured);
+    const firstStatuses = [];
+    const confirmStatuses = [];
+    const toastMessages = [];
+    let currentRows = initialTable.rows;
 
-    // Verificar Acceso (*) en el formulario antes de modificarlo
-    const formBefore = await readEditFormState(page);
-    if (!formBefore.hasPosInput || !formBefore.hasAccessInput) {
-      return {
-        ok: false,
-        company,
-        mac,
-        posId,
-        operation,
-        componentName: sel.TARGET_COMPONENT,
-        previousUrl,
-        newUrl,
-        errorCode: 'EDIT_FORM_UNEXPECTED',
-        error: 'El formulario de edición de Recursos POS no mostró los campos esperados.',
-      };
-    }
+    for (let idx = 0; idx < pendingTargets.length; idx += 1) {
+      const target = pendingTargets[idx];
+      if (idx > 0) {
+        const nextSearch = await searchAndSelectPos(page, posId, { waitForConsult: true });
+        if (!nextSearch.ok) {
+          return {
+            ok: false,
+            company,
+            mac,
+            posId,
+            operation,
+            componentName: componentSummary,
+            previousUrl,
+            newUrl,
+            firstSaveStatus: firstStatuses.join(' | ') || firstSaveStatus,
+            confirmSaveStatus: confirmStatuses.join(' | ') || confirmSaveStatus,
+            errorCode: nextSearch.errorCode,
+            error: nextSearch.error,
+          };
+        }
+        const nextTable = await readMainPosTable(page);
+        currentRows = nextTable.rows;
+      }
 
-    // Paso 5: Seleccionar nuevamente el Punto de Venta en el formulario de edición
-    const secondSearch = await searchAndSelectPos(page, posId, { waitForConsult: false });
-    if (!secondSearch.ok) {
-      await clickControlByText(page, sel.BUTTONS.cancelar).catch(() => {});
-      return {
-        ok: false,
-        company,
-        mac,
-        posId,
-        operation,
-        componentName: sel.TARGET_COMPONENT,
-        previousUrl,
-        newUrl,
-        errorCode: secondSearch.errorCode,
-        error: `Error confirmando Punto de Venta dentro de MF-URL-PRINCIPAL: ${secondSearch.error}`,
-      };
-    }
-
-    const formAfterPos = await readEditFormState(page);
-    if (!samePosPrefix(formAfterPos.posValue, posId)) {
-      await clickControlByText(page, sel.BUTTONS.cancelar).catch(() => {});
-      return {
-        ok: false,
-        company,
-        mac,
-        posId,
-        operation,
-        componentName: sel.TARGET_COMPONENT,
-        previousUrl,
-        newUrl,
-        errorCode: 'POS_CONFIRMATION_MISMATCH',
-        error: `El Punto de Venta cargado en edición (${formAfterPos.posValue}) no coincide con ${posId}.`,
-      };
-    }
-
-    // Revalidar Acceso (*) cargado en el formulario de edición
-    const editAccessCheck = computeTargetAccessUrl(formAfterPos.accessValue, company, operation);
-    if (!editAccessCheck.ok || editAccessCheck.targetUrl !== newUrl) {
-      await clickControlByText(page, sel.BUTTONS.cancelar).catch(() => {});
-      return {
-        ok: false,
-        company,
-        mac,
-        posId,
-        operation,
-        componentName: sel.TARGET_COMPONENT,
-        previousUrl: formAfterPos.accessValue || previousUrl,
-        newUrl,
-        errorCode: editAccessCheck.errorCode || 'UNEXPECTED_URL',
-        error:
-          editAccessCheck.error ||
-          'El valor de Acceso (*) dentro de edición no coincide con la tabla.',
-      };
-    }
-
-    // Paso 6: Modificar campo Acceso (*)
-    const setOk = await setAccessUrlInput(page, newUrl);
-    if (!setOk) {
-      await clickControlByText(page, sel.BUTTONS.cancelar).catch(() => {});
-      return {
-        ok: false,
-        company,
-        mac,
-        posId,
-        operation,
-        componentName: sel.TARGET_COMPONENT,
-        previousUrl,
-        newUrl,
-        errorCode: 'ACCESS_INPUT_NOT_FOUND',
-        error: 'No se pudo escribir la nueva URL en el campo Acceso (*).',
-      };
-    }
-
-    const formBeforeSave = await readEditFormState(page);
-    if (String(formBeforeSave.accessValue || '').trim() !== newUrl) {
-      await clickControlByText(page, sel.BUTTONS.cancelar).catch(() => {});
-      return {
-        ok: false,
-        company,
-        mac,
-        posId,
-        operation,
-        componentName: sel.TARGET_COMPONENT,
-        previousUrl,
-        newUrl,
-        errorCode: 'ACCESS_INPUT_MISMATCH',
-        error: `El campo Acceso (*) quedó con "${formBeforeSave.accessValue}" en lugar de "${newUrl}".`,
-      };
-    }
-
-    // Paso 7: Guardar cambios (primer Guardar + ventana de confirmación)
-    const saveRes = await clickSaveAndConfirm(page);
-    firstSaveStatus = saveRes.firstSaveStatus;
-    confirmSaveStatus = saveRes.confirmSaveStatus;
-
-    // Consultar estado real guardado en SuperFlex independientemente del toast/respuesta
-    // (evita duplicar o reportar fallo falso si el backend sí guardó).
-    const verifyRes = await verifySavedAccessUrl(page, posId).catch(() => ({ ok: false }));
-
-    if (!saveRes.ok) {
-      if (verifyRes.ok && String(verifyRes.actualUrl || '').trim().toLowerCase() === newUrl.toLowerCase()) {
-        logger.warn('El guardado reportó alerta/error pero la verificación confirmó la URL objetivo', {
-          company,
-          posId,
-          operation,
-          newUrl,
-          saveError: saveRes.error,
-        });
+      const targetRow = findComponentRow(currentRows, posId, target.componentName);
+      if (!targetRow) {
         return {
-          ok: true,
-          alreadyConfigured: false,
+          ok: false,
           company,
           mac,
           posId,
           operation,
-          componentName: sel.TARGET_COMPONENT,
+          componentName: componentSummary,
           previousUrl,
           newUrl,
-          firstSaveStatus,
-          confirmSaveStatus,
-          superflexMessage: saveRes.superflexMessage || 'Cambio verificado tras consulta.',
+          firstSaveStatus: firstStatuses.join(' | ') || firstSaveStatus,
+          confirmSaveStatus: confirmStatuses.join(' | ') || confirmSaveStatus,
+          errorCode: 'COMPONENT_NOT_FOUND',
+          error: `No se encontró el registro ${target.componentName} para el Punto de Venta ${posId}.`,
         };
       }
-      return {
-        ok: false,
-        company,
-        mac,
+
+      const stepRes = await editSingleComponent(page, {
         posId,
-        operation,
-        componentName: sel.TARGET_COMPONENT,
-        previousUrl,
-        newUrl,
-        firstSaveStatus,
-        confirmSaveStatus,
-        superflexMessage: saveRes.superflexMessage || null,
-        errorCode: saveRes.errorCode || 'SAVE_FAILED',
-        error: saveRes.error,
-      };
+        rowIndex: targetRow.i,
+        target,
+      });
+
+      if (stepRes.firstSaveStatus) firstStatuses.push(stepRes.firstSaveStatus);
+      if (stepRes.confirmSaveStatus) confirmStatuses.push(stepRes.confirmSaveStatus);
+      if (stepRes.superflexMessage) toastMessages.push(stepRes.superflexMessage);
+
+      if (!stepRes.ok) {
+        const fallbackVerify = await verifySavedUrls(page, posId, [target]).catch(() => ({ ok: false }));
+        const savedOk =
+          fallbackVerify.ok &&
+          String(fallbackVerify.actualByComponent[target.componentName] || '')
+            .trim()
+            .toLowerCase() === target.targetUrl.toLowerCase();
+
+        if (!savedOk) {
+          return {
+            ok: false,
+            company,
+            mac,
+            posId,
+            operation,
+            componentName: componentSummary,
+            previousUrl,
+            newUrl,
+            firstSaveStatus: firstStatuses.join(' | ') || 'FAILED',
+            confirmSaveStatus: confirmStatuses.join(' | ') || 'FAILED',
+            superflexMessage: toastMessages.join(' | ') || null,
+            errorCode: stepRes.errorCode || 'SAVE_FAILED',
+            error: stepRes.error,
+          };
+        }
+        logger.warn('Guardado reportó alerta pero la verificación confirmó la URL objetivo', {
+          company,
+          posId,
+          componentName: target.componentName,
+          targetUrl: target.targetUrl,
+          saveError: stepRes.error,
+        });
+      }
     }
 
-    if (verifyRes.ok && String(verifyRes.actualUrl || '').trim().toLowerCase() !== newUrl.toLowerCase()) {
-      return {
-        ok: false,
-        company,
-        mac,
-        posId,
-        operation,
-        componentName: sel.TARGET_COMPONENT,
-        previousUrl,
-        newUrl,
-        firstSaveStatus,
-        confirmSaveStatus,
-        superflexMessage: saveRes.superflexMessage || null,
-        errorCode: 'POST_SAVE_VERIFICATION_FAILED',
-        error: `Tras guardar, MF-URL-PRINCIPAL quedó con "${verifyRes.actualUrl}" en lugar de "${newUrl}".`,
-      };
+    firstSaveStatus = firstStatuses.join(' | ') || 'HTTP_200';
+    confirmSaveStatus = confirmStatuses.join(' | ') || 'HTTP_200';
+
+    // Verificación final de todos los componentes planificados
+    const verifyAll = await verifySavedUrls(page, posId, urlPlan.targets).catch(() => ({ ok: false }));
+    if (verifyAll.ok) {
+      for (const t of urlPlan.targets) {
+        const actual = String(verifyAll.actualByComponent[t.componentName] || '').trim();
+        if (actual.toLowerCase() !== t.targetUrl.toLowerCase()) {
+          return {
+            ok: false,
+            company,
+            mac,
+            posId,
+            operation,
+            componentName: componentSummary,
+            previousUrl,
+            newUrl,
+            firstSaveStatus,
+            confirmSaveStatus,
+            superflexMessage: toastMessages.join(' | ') || null,
+            errorCode: 'POST_SAVE_VERIFICATION_FAILED',
+            error: `Tras guardar, ${t.componentName} quedó con "${actual}" en lugar de "${t.targetUrl}".`,
+          };
+        }
+      }
     }
 
-    logger.info('Cambio Módem/Radio en Recursos POS completado y verificado', {
+    logger.info('Cambio en Recursos POS completado y verificado', {
       company,
       posId,
       operation,
+      componentName: componentSummary,
       previousUrl,
       newUrl,
       firstSaveStatus,
@@ -987,12 +1020,12 @@ async function executePosResourceChange(opts = {}, deps = {}) {
       mac,
       posId,
       operation,
-      componentName: sel.TARGET_COMPONENT,
+      componentName: componentSummary,
       previousUrl,
       newUrl,
       firstSaveStatus,
       confirmSaveStatus,
-      superflexMessage: saveRes.superflexMessage || 'Configuración actualizada correctamente.',
+      superflexMessage: toastMessages.join(' | ') || 'Configuración actualizada correctamente.',
     };
   } catch (err) {
     logger.error('Error automatizando Recursos POS en SuperFlex', {
@@ -1011,7 +1044,7 @@ async function executePosResourceChange(opts = {}, deps = {}) {
       mac,
       posId,
       operation,
-      componentName: sel.TARGET_COMPONENT,
+      componentName: componentSummary,
       previousUrl,
       newUrl,
       firstSaveStatus,
@@ -1025,5 +1058,6 @@ async function executePosResourceChange(opts = {}, deps = {}) {
 module.exports = {
   executePosResourceChange,
   samePosPrefix,
+  findComponentRow,
   findPrincipalRow,
 };

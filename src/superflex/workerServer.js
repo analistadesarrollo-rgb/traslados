@@ -286,12 +286,13 @@ function createWorkerApp(opts = {}) {
     const body = req.body || {};
     const posId = String(body.posId || '').trim();
     const operation = String(body.operation || '').trim().toUpperCase();
-    if (!posId || !/^[1-9]\d{0,9}$/.test(posId) || (operation !== 'MODEM' && operation !== 'RADIO')) {
+    const validOps = new Set(['MODEM', 'RADIO', 'CLARO', 'MOVISTAR', 'TIGO']);
+    if (!posId || !/^[1-9]\d{0,9}$/.test(posId) || !validOps.has(operation)) {
       return res.status(400).json({
         ok: false,
         company,
         errorCode: 'INVALID_POS_RESOURCE_PAYLOAD',
-        error: 'Se requieren posId numérico positivo y operation ("MODEM" o "RADIO").',
+        error: 'Se requieren posId numérico positivo y operation válida (MODEM, RADIO, CLARO, MOVISTAR o TIGO).',
       });
     }
 

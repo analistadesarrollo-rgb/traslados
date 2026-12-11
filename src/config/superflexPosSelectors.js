@@ -12,12 +12,31 @@ const COMPANY_PORTS = Object.freeze({
   MULTIRED: '44330',
 });
 
+const SECONDARY_STANDARD_PORTS = Object.freeze({
+  SERVIRED: '30575',
+  MULTIRED: '30570',
+});
+
+const OPERATOR_CONFIGS = Object.freeze({
+  SERVIRED: Object.freeze({
+    CLARO: Object.freeze({ ip: '172.19.12.251', principalPort: '45332', secondaryPort: '32575' }),
+    MOVISTAR: Object.freeze({ ip: '10.81.15.148', principalPort: '45332', secondaryPort: '32575' }),
+    TIGO: Object.freeze({ ip: '172.19.12.201', principalPort: '45332', secondaryPort: '32575' }),
+  }),
+  MULTIRED: Object.freeze({
+    CLARO: Object.freeze({ ip: '192.168.41.19', principalPort: '45330', secondaryPort: '32570' }),
+    MOVISTAR: Object.freeze({ ip: '10.81.15.147', principalPort: '45330', secondaryPort: '32570' }),
+    TIGO: Object.freeze({ ip: '172.19.12.201', principalPort: '45330', secondaryPort: '32570' }),
+  }),
+});
+
 const COMPANY_FULL_NAMES = Object.freeze({
   SERVIRED: 'GRUPO EMPRESARIAL SERVIRED SA',
   MULTIRED: 'GRUPO EMPRESARIAL MULTIRED SA',
 });
 
 const TARGET_COMPONENT = 'MF-URL-PRINCIPAL';
+const SECONDARY_COMPONENT = 'MF-URL-SECUNDARIA';
 
 const MENU = Object.freeze({
   administracion: 'Administracion',
@@ -54,8 +73,11 @@ const API_PATHS = Object.freeze({
 module.exports = {
   BASE_ACCESS_URL,
   COMPANY_PORTS,
+  SECONDARY_STANDARD_PORTS,
+  OPERATOR_CONFIGS,
   COMPANY_FULL_NAMES,
   TARGET_COMPONENT,
+  SECONDARY_COMPONENT,
   MENU,
   DIALOGS,
   FIELDS,

@@ -5,7 +5,10 @@ const logger = require('../logger').child('posResourceService');
 const validation = require('./posResourceValidation');
 const superflexClient = require('./superflexClient');
 const superflexMutex = require('./superflexMutex');
-const { TARGET_COMPONENT } = require('../config/superflexPosSelectors');
+const {
+  TARGET_COMPONENT,
+  SECONDARY_COMPONENT,
+} = require('../config/superflexPosSelectors');
 
 /**
  * Orquestación de solicitudes WhatsApp para cambiar configuración entre Módem
@@ -29,7 +32,13 @@ const STATUS = {
 const activePosKeys = new Set();
 
 function operationLabel(operation) {
-  return operation === validation.OPERATIONS.MODEM ? 'MÓDEM' : 'RADIO';
+  const op = String(operation || '').toUpperCase();
+  if (op === validation.OPERATIONS.MODEM) return 'MÓDEM';
+  if (op === validation.OPERATIONS.RADIO) return 'RADIO';
+  if (op === validation.OPERATIONS.CLARO) return 'CLARO';
+  if (op === validation.OPERATIONS.MOVISTAR) return 'MOVISTAR';
+  if (op === validation.OPERATIONS.TIGO) return 'TIGO';
+  return op || 'RECURSO POS';
 }
 
 function getCompanyMutex(company) {
@@ -37,25 +46,24 @@ function getCompanyMutex(company) {
 }
 
 function buildProcessingReply({ company, operation, posId }) {
+  const compLabel = validation.isOperatorOperation(operation)
+    ? `${TARGET_COMPONENT} + ${SECONDARY_COMPONENT}`
+    : TARGET_COMPONENT;
   return [
     `Procesando cambio a ${operationLabel(operation)} en Recursos POS...`,
     '',
     `Empresa: ${company}`,
     `Punto de Venta: ${posId}`,
-    `Componente: ${TARGET_COMPONENT}`,
+    `Componente: ${compLabel}`,
   ].join('\n');
 }
 
 function buildFormatErrorReply(reason) {
   return [
-    '⚠️ Formato incorrecto para cambio Módem / Radio.',
+    '⚠️ Formato incorrecto para cambio en Recursos POS.',
     '',
     'Utilice:',
-    'cambio a modem',
-    'ID_PUNTO_VENTA',
-    '',
-    'o bien:',
-    'cambio a radio',
+    'cambio a modem / radio / claro / movistar / tigo',
     'ID_PUNTO_VENTA',
     '',
     `(Detalle: ${reason})`,
@@ -300,7 +308,9 @@ async function handleIncoming(ctx) {
       company,
       operation,
       pos_id: posId,
-      component_name: TARGET_COMPONENT,
+      component_name: validation.isOperatorOperation(operation)
+        ? `${TARGET_COMPONENT} + ${SECONDARY_COMPONENT}`
+        : TARGET_COMPONENT,
       status: STATUS.PENDING,
       raw_message: rawMessage,
     });
@@ -324,6 +334,7 @@ async function handleIncoming(ctx) {
 
         if (res && res.ok) {
           stateRepo.updatePosResourceRequest(requestId, {
+            component_name: res.componentName || TARGET_COMPONENT,
             previous_url: res.previousUrl || null,
             new_url: res.newUrl || null,
             first_save_status: res.firstSaveStatus || null,
@@ -354,6 +365,7 @@ async function handleIncoming(ctx) {
         const errorCode = (res && res.errorCode) || 'UNEXPECTED';
         const errorMessage = (res && res.error) || 'Error desconocido al actualizar Recursos POS.';
         stateRepo.updatePosResourceRequest(requestId, {
+          component_name: (res && res.componentName) || TARGET_COMPONENT,
           previous_url: (res && res.previousUrl) || null,
           new_url: (res && res.newUrl) || null,
           first_save_status: (res && res.firstSaveStatus) || null,

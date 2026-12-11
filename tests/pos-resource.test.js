@@ -15,7 +15,7 @@ const validation = require('../src/services/posResourceValidation');
 const posResourceService = require('../src/services/posResourceService');
 const { handleIncomingMessage } = require('../src/whatsapp/handlers');
 const { createWorkerApp } = require('../src/superflex/workerServer');
-const { findPrincipalRow, samePosPrefix } = require('../src/superflex/posResource');
+const { findComponentRow, findPrincipalRow, samePosPrefix } = require('../src/superflex/posResource');
 
 before(() => {
   migrate();
@@ -35,10 +35,13 @@ after(() => {
   closeDb();
 });
 
-test('parsePosResourceCommand valida cambio a modem / radio y rechaza ambiguos', () => {
+test('parsePosResourceCommand valida cambio a modem/radio/claro/movistar/tigo y rechaza ambiguos', () => {
   assert.equal(validation.isPosResourceCommand('cambio a modem\n17445'), true);
   assert.equal(validation.isPosResourceCommand('CAMBIO A MÓDEM 17445'), true);
   assert.equal(validation.isPosResourceCommand('cambio a radio\n19996'), true);
+  assert.equal(validation.isPosResourceCommand('cambio a claro\n17445'), true);
+  assert.equal(validation.isPosResourceCommand('cambio a movistar\n19996'), true);
+  assert.equal(validation.isPosResourceCommand('cambio a tigo\n17445'), true);
   assert.equal(validation.isPosResourceCommand('TRASLADO\n12345\nSUR'), false);
 
   const m1 = validation.parsePosResourceCommand('cambio a modem\n\n  17445  ');
@@ -50,10 +53,28 @@ test('parsePosResourceCommand valida cambio a modem / radio y rechaza ambiguos',
   const r1 = validation.parsePosResourceCommand('  Cambio a Radio  \n 17445. ');
   assert.deepEqual(r1, { ok: true, operation: 'RADIO', posId: '17445' });
 
+  assert.deepEqual(validation.parsePosResourceCommand('cambio a claro\n17445'), {
+    ok: true,
+    operation: 'CLARO',
+    posId: '17445',
+  });
+  assert.deepEqual(validation.parsePosResourceCommand('CAMBIO A MOVISTAR\n19996'), {
+    ok: true,
+    operation: 'MOVISTAR',
+    posId: '19996',
+  });
+  assert.deepEqual(validation.parsePosResourceCommand('cambio a tigo\n17445'), {
+    ok: true,
+    operation: 'TIGO',
+    posId: '17445',
+  });
+
   assert.equal(validation.parsePosResourceCommand('cambio a modem').ok, false);
+  assert.equal(validation.parsePosResourceCommand('cambio a claro').ok, false);
   assert.equal(validation.parsePosResourceCommand('cambio a radio\nabc').ok, false);
   assert.equal(validation.parsePosResourceCommand('cambio a modem\n0').ok, false);
   assert.equal(validation.parsePosResourceCommand('cambio a modem 17445 urgente').ok, false);
+  assert.equal(validation.parsePosResourceCommand('cambio a claro 17445 jamundi').ok, false);
 });
 
 test('validateTiAuthorization exige token independiente TI y empresa única', () => {
@@ -132,6 +153,80 @@ test('computeTargetAccessUrl maneja SERVIRED (:44332) y MULTIRED (:44330) sin du
   assert.equal(otherUrl.errorCode, 'UNEXPECTED_URL');
 });
 
+test('computeTargetUrlsPlan resuelve la matriz completa de operadores (Claro, Movistar, Tigo) para SERVIRED y MULTIRED', () => {
+  const base = 'https://prod-superflex-pos.codesa.com.co';
+
+  const expectedMatrix = [
+    ['SERVIRED', 'CLARO', 'http://172.19.12.251:45332', 'http://172.19.12.251:32575', `${base}:30575`],
+    ['SERVIRED', 'MOVISTAR', 'http://10.81.15.148:45332', 'http://10.81.15.148:32575', `${base}:30575`],
+    ['SERVIRED', 'TIGO', 'http://172.19.12.201:45332', 'http://172.19.12.201:32575', `${base}:30575`],
+    ['MULTIRED', 'CLARO', 'http://192.168.41.19:45330', 'http://192.168.41.19:32570', `${base}:30570`],
+    ['MULTIRED', 'MOVISTAR', 'http://10.81.15.147:45330', 'http://10.81.15.147:32570', `${base}:30570`],
+    ['MULTIRED', 'TIGO', 'http://172.19.12.201:45330', 'http://172.19.12.201:32570', `${base}:30570`],
+  ];
+
+  for (const [company, operation, pTarget, sTarget, stdSec] of expectedMatrix) {
+    const plan = validation.computeTargetUrlsPlan({
+      company,
+      operation,
+      principalUrl: base,
+      secondaryUrl: stdSec,
+    });
+    assert.equal(plan.ok, true);
+    assert.equal(plan.alreadyConfigured, false);
+    assert.equal(plan.targets.length, 2);
+    assert.equal(plan.targets[0].componentName, 'MF-URL-PRINCIPAL');
+    assert.equal(plan.targets[0].targetUrl, pTarget);
+    assert.equal(plan.targets[1].componentName, 'MF-URL-SECUNDARIA');
+    assert.equal(plan.targets[1].targetUrl, sTarget);
+
+    // Repetir el mismo operador -> no-op
+    const planDup = validation.computeTargetUrlsPlan({
+      company,
+      operation,
+      principalUrl: pTarget,
+      secondaryUrl: sTarget,
+    });
+    assert.equal(planDup.ok, true);
+    assert.equal(planDup.alreadyConfigured, true);
+
+    // Volver de operador a MODEM restaura ambos componentes
+    const modemPort = company === 'SERVIRED' ? '44332' : '44330';
+    const backModem = validation.computeTargetUrlsPlan({
+      company,
+      operation: 'MODEM',
+      principalUrl: pTarget,
+      secondaryUrl: sTarget,
+    });
+    assert.equal(backModem.ok, true);
+    assert.equal(backModem.alreadyConfigured, false);
+    assert.equal(backModem.targets.length, 2);
+    assert.equal(backModem.targets[0].targetUrl, `${base}:${modemPort}`);
+    assert.equal(backModem.targets[1].targetUrl, stdSec);
+  }
+
+  // Modo RADIO normal cuando MF-URL-SECUNDARIA ya es estándar solo toca MF-URL-PRINCIPAL
+  const radioStd = validation.computeTargetUrlsPlan({
+    company: 'SERVIRED',
+    operation: 'RADIO',
+    principalUrl: `${base}:44332`,
+    secondaryUrl: `${base}:30575`,
+  });
+  assert.equal(radioStd.ok, true);
+  assert.equal(radioStd.targets.length, 1);
+  assert.equal(radioStd.targets[0].componentName, 'MF-URL-PRINCIPAL');
+
+  // Rechazar URL inesperada
+  const bad = validation.computeTargetUrlsPlan({
+    company: 'SERVIRED',
+    operation: 'CLARO',
+    principalUrl: 'https://otro-dominio.com',
+    secondaryUrl: `${base}:30575`,
+  });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.errorCode, 'UNEXPECTED_URL');
+});
+
 test('findPrincipalRow selecciona únicamente MF-URL-PRINCIPAL del POS exacto', () => {
   assert.equal(samePosPrefix('17445-LA HACIENDA', '17445'), true);
   assert.equal(samePosPrefix('174450-OTRO', '17445'), false);
@@ -142,6 +237,7 @@ test('findPrincipalRow selecciona únicamente MF-URL-PRINCIPAL del POS exacto', 
   ];
   const hit = findPrincipalRow(rows, '17445');
   assert.equal(hit.i, 1);
+  assert.equal(findComponentRow(rows, '17445', 'MF-URL-SECUNDARIA').i, 0);
   assert.equal(findPrincipalRow(rows, '1744'), undefined);
 });
 
@@ -391,13 +487,13 @@ test('workerServer expone POST /pos-resource/change protegido por x-internal-tok
         'Content-Type': 'application/json',
         'x-internal-token': 'tok-pos-test',
       },
-      body: JSON.stringify({ posId: '17445', operation: 'MODEM', messageId: 'W-POS-1' }),
+      body: JSON.stringify({ posId: '17445', operation: 'CLARO', messageId: 'W-POS-1' }),
     });
     assert.equal(rOk.status, 200);
     const json = await rOk.json();
     assert.equal(json.ok, true);
     assert.equal(receivedOpts.posId, '17445');
-    assert.equal(receivedOpts.operation, 'MODEM');
+    assert.equal(receivedOpts.operation, 'CLARO');
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

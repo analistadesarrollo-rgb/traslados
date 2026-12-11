@@ -559,3 +559,54 @@ test('API GET /api/pos-resources expone solicitante, PDV y cambio realizado solo
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('mensaje de comando desconocido muestra opción 4 Recursos POS solo a usuarios con etiqueta TI', async () => {
+  repo.addAllowedNumber('3152859925', 'Brayan Rojas - SERVIRED TI');
+  repo.addAllowedNumber('3007778899', 'Operador Normal - SERVIRED');
+
+  const sent = [];
+  const waClient = {
+    async sendMessage(chatId, text) {
+      sent.push({ chatId, text });
+    },
+  };
+
+  await handleIncomingMessage(
+    {
+      fromMe: false,
+      from: '573152859925@c.us',
+      type: 'chat',
+      body: 'hola buenas tardes',
+      id: { id: 'UNK-TI-1' },
+      async getContact() {
+        return { number: '573152859925', id: { _serialized: '573152859925@c.us' } };
+      },
+    },
+    waClient,
+    {}
+  );
+
+  await handleIncomingMessage(
+    {
+      fromMe: false,
+      from: '573007778899@c.us',
+      type: 'chat',
+      body: 'hola buenas tardes',
+      id: { id: 'UNK-NOTI-1' },
+      async getContact() {
+        return { number: '573007778899', id: { _serialized: '573007778899@c.us' } };
+      },
+    },
+    waClient,
+    {}
+  );
+
+  assert.equal(sent.length, 2);
+  assert.match(sent[0].text, /⚠️ Comando no reconocido\./);
+  assert.match(sent[0].text, /4️⃣ Cambios en Recursos POS \(TI\):/);
+  assert.match(sent[0].text, /CAMBIO A MODEM/);
+  assert.match(sent[0].text, /CAMBIO A CLARO/);
+
+  assert.match(sent[1].text, /⚠️ Comando no reconocido\./);
+  assert.doesNotMatch(sent[1].text, /4️⃣ Cambios en Recursos POS/);
+});

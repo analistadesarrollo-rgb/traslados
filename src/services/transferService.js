@@ -1,6 +1,7 @@
 'use strict';
 
 const validation = require('./validation');
+const posResourceValidation = require('./posResourceValidation');
 const repo = require('../database/repository');
 const logger = require('../logger').child('transferService');
 
@@ -83,7 +84,19 @@ async function handleMessage(ctx) {
       error_message: parsed.error,
       raw_message: rawMessage,
     });
-    return { type: 'format-error', text: buildFormatErrorReply(parsed.error) };
+    let includeTiOptions = false;
+    if (parsed.error === 'Comando desconocido') {
+      try {
+        const label = repo.getNumberLabel(phoneNumber);
+        includeTiOptions = posResourceValidation.validateTiAuthorization({ label }).ok;
+      } catch (_) {
+        includeTiOptions = false;
+      }
+    }
+    return {
+      type: 'format-error',
+      text: buildFormatErrorReply(parsed.error, { includeTiOptions }),
+    };
   }
 
   // 3) Verificar número autorizado. Solo los números registrados en la
@@ -158,9 +171,9 @@ function buildProcessingReply(document, branch) {
   ].join('\n');
 }
 
-function buildFormatErrorReply(reason) {
+function buildFormatErrorReply(reason, opts = {}) {
   if (reason === 'Comando desconocido') {
-    return [
+    const lines = [
       '⚠️ Comando no reconocido.',
       '',
       'Operaciones disponibles en Bot Operativo:',
@@ -177,9 +190,21 @@ function buildFormatErrorReply(reason) {
       '3️⃣ Reinicio de contraseña en SuperFlex:',
       'REINICIAR USUARIO',
       'DOCUMENTO',
-      '',
-      `(Detalle: ${reason})`,
-    ].join('\n');
+    ];
+    if (opts && opts.includeTiOptions) {
+      lines.push(
+        '',
+        '4️⃣ Cambios en Recursos POS (TI):',
+        'CAMBIO A MODEM',
+        'CAMBIO A RADIO',
+        'CAMBIO A CLARO',
+        'CAMBIO A MOVISTAR',
+        'CAMBIO A TIGO',
+        'ID_PUNTO_VENTA'
+      );
+    }
+    lines.push('', `(Detalle: ${reason})`);
+    return lines.join('\n');
   }
 
   return [

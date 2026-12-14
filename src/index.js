@@ -15,6 +15,7 @@ const { startWorker } = require('./queue/worker');
 const scheduler = require('./scheduler');
 const paperInventoryMonitor = require('./services/paperInventoryMonitor');
 const raffleScheduler = require('./services/raffleScheduler');
+const cashClosingScheduler = require('./services/cashClosingScheduler');
 const superflexMutex = require('./services/superflexMutex');
 const automationBrowser = require('./automation/browser');
 
@@ -86,15 +87,18 @@ async function main() {
     const recovered = repo.recoverStaleSuperflexRequests();
     const recoveredRaffles = repo.recoverStaleRaffleExecutions();
     const recoveredPos = repo.recoverStalePosResourceRequests();
+    const recoveredCashClosing = repo.recoverStaleCashClosingExecutions();
     if (
       (recovered && (recovered.papeleriaRecovered > 0 || recovered.passwordResetRecovered > 0)) ||
       recoveredRaffles > 0 ||
-      recoveredPos > 0
+      recoveredPos > 0 ||
+      recoveredCashClosing > 0
     ) {
-      logger.warn('Solicitudes SuperFlex huérfanas recuperadas tras reinicio', {
+      logger.warn('Solicitudes SuperFlex/BusinessNET huérfanas recuperadas tras reinicio', {
         ...recovered,
         raffleRecovered: recoveredRaffles,
         posResourceRecovered: recoveredPos,
+        cashClosingRecovered: recoveredCashClosing,
       });
     }
     const prunedLogs = repo.pruneOldActivityLogs(30);
@@ -151,6 +155,7 @@ async function main() {
       });
     }
     raffleScheduler.start();
+    cashClosingScheduler.start();
   }
 
   logger.info('Transfer Bot arrancado correctamente');
@@ -171,6 +176,7 @@ async function main() {
       scheduler.stop();
       paperInventoryMonitor.stop();
       raffleScheduler.stop();
+      cashClosingScheduler.stop();
       if (worker) await worker.stop(10000);
       await superflexMutex.waitForIdle(10000);
 

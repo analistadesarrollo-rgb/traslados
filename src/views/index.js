@@ -26,6 +26,7 @@ function navLinks(active, auth) {
     links.push(['/users', 'users', 'Usuarios']);
     links.push(['/superflex', 'superflex', 'SuperFlex / Papelería']);
     links.push(['/rifas-loterias', 'rifas', 'Loterías Rifas y Tómbolas']);
+    links.push(['/cierre-cajas', 'cashclosing', 'Cierre y Apertura de Cajas']);
   }
   links.push(['/schedules/new', 'schednew', 'Programar traslado']);
   links.push(['/schedules', 'sched', isAdmin ? 'Programaciones' : 'Mis programaciones']);
@@ -1376,6 +1377,258 @@ function renderRaffleLotteries(auth) {
   return layout('Loterías Rifas y Tómbolas', body, 'rifas', auth);
 }
 
+function renderCashClosing(auth) {
+  const body = `
+  <h1>Cierre y Apertura de Cajas (BusinessNET)</h1>
+
+  <div class="section">
+    <h2>Ejecución automática diaria (06:30 a. m. Colombia)</h2>
+    <div id="cc-auto-msg" class="msg"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap">
+      <div>
+        <div style="margin-bottom:4px">Estado: <span id="cc-auto-badge" class="badge-s">Cargando...</span></div>
+        <div class="muted" id="cc-auto-info">Consultando configuración diaria...</div>
+      </div>
+      <button type="button" id="cc-auto-toggle" class="btn secondary" disabled>Cargando...</button>
+    </div>
+  </div>
+
+  <div class="section">
+    <h2>Resumen de operación y ejecución manual</h2>
+    <div id="cc-run-msg" class="msg"></div>
+    <p class="muted" id="cc-summary">Cargando fechas y estado de conexión...</p>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <button type="button" id="cc-run-btn" class="btn">Ejecutar cierre y apertura de hoy</button>
+      <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted)">
+        <input type="checkbox" id="cc-force"> Forzar si ya existe ejecución hoy
+      </label>
+    </div>
+  </div>
+
+  <div class="section">
+    <h2>Registro de ejecuciones diarias</h2>
+    <span class="muted" id="cc-count"></span>
+    <div style="overflow-x:auto">
+      <table id="tbl-cc-execs">
+        <thead>
+          <tr>
+            <th>Fecha / Hora</th>
+            <th>Cierre → Apertura</th>
+            <th>Mov. MULTIRED</th>
+            <th>Mov. SERVIRED</th>
+            <th>Período Diario</th>
+            <th>Períodos Zonas</th>
+            <th>Apertura Día / Zonas</th>
+            <th>Validación</th>
+            <th>Correo</th>
+            <th>Estado</th>
+            <th>Acciones / Detalle</th>
+          </tr>
+        </thead>
+        <tbody><tr><td colspan="11" class="muted">cargando...</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+  function esc(s){ return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+  function showMsg(id, txt, ok){
+    const el = document.getElementById(id);
+    if(!el) return;
+    el.textContent = txt;
+    el.className = 'msg ' + (ok ? 'ok' : 'err');
+  }
+  let ccAutoEnabled = null;
+
+  function badgeFor(st){
+    const s = String(st || '').toUpperCase();
+    if(s === 'SUCCESS' || s === 'ALREADY_OPEN') return 'badge-o';
+    if(s === 'SKIPPED_ALREADY_CLOSED') return 'badge-s';
+    if(s === 'FAILED' || s === 'PARTIAL_EMAIL_FAILED') return 'badge-f';
+    if(s === 'PROCESSING' || s === 'PENDING') return 'badge-p';
+    return 'badge-s';
+  }
+
+  function renderSettings(d){
+    ccAutoEnabled = Boolean(d && d.autoEnabled);
+    const badge = document.getElementById('cc-auto-badge');
+    const info = document.getElementById('cc-auto-info');
+    const btn = document.getElementById('cc-auto-toggle');
+    if(badge){
+      badge.className = ccAutoEnabled ? 'badge-o' : 'badge-f';
+      badge.textContent = ccAutoEnabled ? 'Activa' : 'Desactivada';
+    }
+    if(info){
+      const sched = esc((d && d.schedulerTime) || '06:30');
+      const upd = d && d.updatedAt
+        ? (' · Último cambio: ' + esc(String(d.updatedAt).replace('T', ' ')) + (d.updatedBy ? (' por ' + esc(d.updatedBy)) : ''))
+        : '';
+      info.innerHTML = ccAutoEnabled
+        ? ('Se ejecuta todos los días (incluidos fines de semana y festivos) a las <strong>' + sched + '</strong> (hora Colombia).' + upd)
+        : ('La ejecución automática diaria (' + sched + ' hora Colombia) se encuentra pausada.' + upd);
+    }
+    if(btn){
+      btn.disabled = false;
+      btn.className = ccAutoEnabled ? 'btn danger' : 'btn';
+      btn.textContent = ccAutoEnabled ? 'Desactivar ejecución automática' : 'Activar ejecución automática';
+    }
+    const summary = document.getElementById('cc-summary');
+    if(summary && d){
+      const td = d.todayDates || {};
+      const bnetTxt = d.bnetConfigured ? '<span class="badge-o">Configurado</span>' : '<span class="badge-f">Faltan credenciales</span>';
+      const mailTxt = d.emailConfigured ? '<span class="badge-o">Apps Script listo (' + esc(d.recipientsCount) + ' destinatarios)</span>' : '<span class="badge-p">Apps Script pendiente en .env</span>';
+      summary.innerHTML = 'Cerrar fecha: <strong>' + esc(td.closeDateDisplay || '-') + '</strong> · Abrir fecha: <strong>' + esc(td.openDateDisplay || '-') + '</strong> · BusinessNET: ' + bnetTxt + ' · Correo: ' + mailTxt;
+    }
+  }
+
+  async function loadSettings(){
+    try{
+      const r = await fetch('/api/cash-closing/settings');
+      if(!r.ok) throw new Error('HTTP ' + r.status);
+      const d = await r.json();
+      renderSettings(d);
+    }catch(e){
+      const info = document.getElementById('cc-auto-info');
+      if(info) info.textContent = 'Error cargando configuración: ' + e.message;
+    }
+  }
+
+  async function loadExecutions(){
+    try{
+      const r = await fetch('/api/cash-closing/executions?limit=30');
+      if(!r.ok) throw new Error('HTTP ' + r.status);
+      const d = await r.json();
+      const items = d.items || [];
+      const tb = document.querySelector('#tbl-cc-execs tbody');
+      if(!items.length){
+        tb.innerHTML = '<tr><td colspan="11" class="muted">Sin ejecuciones registradas</td></tr>';
+        document.getElementById('cc-count').textContent = '';
+        return;
+      }
+      tb.innerHTML = items.map(function(x){
+        const openSummary = [
+          'D:' + (x.open_daily_period_status || '-'),
+          'S:' + (x.open_servired_status || '-'),
+          'M:' + (x.open_multired_status || '-')
+        ].join(' | ');
+        const shotBtn = x.screenshot_path
+          ? '<a class="btn small secondary" target="_blank" rel="noopener" href="/api/cash-closing/executions/' + encodeURIComponent(x.id) + '/screenshot">Ver captura</a>'
+          : '';
+        const resendBtn = x.final_validation_status === 'SUCCESS' && x.email_status !== 'SUCCESS'
+          ? '<button type="button" class="btn small" data-action="resend-email" data-id="' + esc(x.id) + '">Reenviar correo</button>'
+          : '';
+        const detailTxt = x.overall_status === 'SUCCESS'
+          ? ('Enviado a ' + (x.email_recipients_count || 0) + ' destinatarios')
+          : ((x.failed_stage ? '[' + x.failed_stage + '] ' : '') + (x.error_message || x.email_error || ''));
+        return '<tr>' +
+          '<td>' + esc(x.started_at || x.created_at || '-') + '</td>' +
+          '<td><strong>' + esc(x.close_date) + '</strong> → <strong>' + esc(x.open_date) + '</strong></td>' +
+          '<td><span class="' + badgeFor(x.close_multired_status) + '">' + esc(x.close_multired_status) + '</span></td>' +
+          '<td><span class="' + badgeFor(x.close_servired_status) + '">' + esc(x.close_servired_status) + '</span></td>' +
+          '<td><span class="' + badgeFor(x.close_daily_period_status) + '">' + esc(x.close_daily_period_status) + '</span></td>' +
+          '<td><span class="' + badgeFor(x.close_zone_periods_status) + '">' + esc(x.close_zone_periods_status) + '</span></td>' +
+          '<td class="muted">' + esc(openSummary) + '</td>' +
+          '<td><span class="' + badgeFor(x.final_validation_status) + '">' + esc(x.final_validation_status) + '</span></td>' +
+          '<td><span class="' + badgeFor(x.email_status) + '">' + esc(x.email_status) + '</span></td>' +
+          '<td><span class="' + badgeFor(x.overall_status) + '">' + esc(x.overall_status) + '</span></td>' +
+          '<td class="row-actions">' + shotBtn + resendBtn + '<div class="muted">' + esc(detailTxt) + '</div></td>' +
+          '</tr>';
+      }).join('');
+      document.getElementById('cc-count').textContent = (d.total || items.length) + ' ejecución(es)';
+    }catch(e){
+      document.querySelector('#tbl-cc-execs tbody').innerHTML = '<tr><td colspan="11">Error: ' + esc(e.message) + '</td></tr>';
+    }
+  }
+
+  document.getElementById('cc-auto-toggle').addEventListener('click', async function(){
+    if(ccAutoEnabled === null) return;
+    const btn = document.getElementById('cc-auto-toggle');
+    const nextState = !ccAutoEnabled;
+    btn.disabled = true;
+    btn.textContent = nextState ? 'Activando...' : 'Desactivando...';
+    try{
+      const r = await fetch('/api/cash-closing/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ autoEnabled: nextState })
+      });
+      const d = await r.json().catch(function(){ return {}; });
+      if(!r.ok){
+        showMsg('cc-auto-msg', d.error || ('Error HTTP ' + r.status), false);
+        await loadSettings();
+        return;
+      }
+      renderSettings(d);
+      showMsg('cc-auto-msg', d.message || 'Estado actualizado.', true);
+    }catch(e){
+      showMsg('cc-auto-msg', 'Error actualizando estado: ' + e.message, false);
+      await loadSettings();
+    }
+  });
+
+  document.getElementById('cc-run-btn').addEventListener('click', async function(){
+    const force = document.getElementById('cc-force').checked;
+    if(!confirm('¿Confirmas ejecutar ahora el cierre del día anterior y apertura de hoy en BusinessNET (SERVIRED y MULTIRED)?')) return;
+    const btn = document.getElementById('cc-run-btn');
+    btn.disabled = true;
+    btn.textContent = 'Ejecutando...';
+    showMsg('cc-run-msg', 'Ejecutando cierre y apertura en BusinessNET, por favor espera...', true);
+    try{
+      const r = await fetch('/api/cash-closing/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: force })
+      });
+      const d = await r.json().catch(function(){ return {}; });
+      if(d.skippedDuplicate){
+        showMsg('cc-run-msg', 'El cierre/apertura de hoy ya fue ejecutado previamente.', true);
+      }else if(d.ok){
+        showMsg('cc-run-msg', 'Cierre, apertura, validación, captura y correo completados correctamente.', true);
+      }else{
+        showMsg('cc-run-msg', (d.error || 'Ocurrió un inconveniente durante el proceso.'), false);
+      }
+      await loadExecutions();
+    }catch(e){
+      showMsg('cc-run-msg', 'Error ejecutando proceso: ' + e.message, false);
+    }finally{
+      btn.disabled = false;
+      btn.textContent = 'Ejecutar cierre y apertura de hoy';
+    }
+  });
+
+  document.querySelector('#tbl-cc-execs tbody').addEventListener('click', async function(ev){
+    const btn = ev.target.closest('button[data-action="resend-email"]');
+    if(!btn) return;
+    const id = btn.getAttribute('data-id');
+    btn.disabled = true;
+    btn.textContent = 'Enviando...';
+    try{
+      const r = await fetch('/api/cash-closing/executions/' + encodeURIComponent(id) + '/resend-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      });
+      const d = await r.json().catch(function(){ return {}; });
+      if(!r.ok || !d.ok){
+        showMsg('cc-run-msg', d.error || ('Error HTTP ' + r.status), false);
+      }else{
+        showMsg('cc-run-msg', 'Correo reenviado correctamente.', true);
+      }
+      await loadExecutions();
+    }catch(e){
+      showMsg('cc-run-msg', 'Error reenviando correo: ' + e.message, false);
+      btn.disabled = false;
+      btn.textContent = 'Reenviar correo';
+    }
+  });
+
+  loadSettings();
+  loadExecutions();
+  setInterval(loadExecutions, 15000);
+  </script>`;
+  return layout('Cierre y Apertura de Cajas', body, 'cashclosing', auth);
+}
+
 module.exports = {
   renderDashboard,
   renderHistory,
@@ -1386,6 +1639,7 @@ module.exports = {
   renderScheduleNew,
   renderSuperflex,
   renderRaffleLotteries,
+  renderCashClosing,
   renderLogin,
   layout,
 };

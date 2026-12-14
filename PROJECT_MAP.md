@@ -55,6 +55,7 @@ src/
 ├── config/
 │   ├── index.js             # lectura central de variables de entorno
 │   ├── selectors.js         # selectores BusinessNET (JSF/PrimeFaces)
+│   ├── cashClosingSelectors.js # selectores BusinessNET Cierre caja diaria zona
 │   ├── superflexSelectors.js
 │   ├── superflexSecuritySelectors.js
 │   ├── superflexRaffleSelectors.js
@@ -85,8 +86,8 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 | `src/index.js` | Orquesta modos, migraciones, mantenimiento, señales de apagado. |
 | `src/app.js` | Express, cookies seguras, rate limit login, CSRF Origin/Referer, rutas de páginas. |
 | `src/config/index.js` | Config central desde `process.env` (defaults incluidos). |
-| `src/database/migrations.js` | Esquema versionado (v1–v10). |
-| `src/database/repository.js` | Toda la capa SQL (cola, solicitudes, usuarios, schedules, alertas). |
+| `src/database/migrations.js` | Esquema versionado (v1–v11). |
+| `src/database/repository.js` | Toda la capa SQL (cola, solicitudes, usuarios, schedules, alertas, cierre de cajas). |
 | `src/services/transferService.js` | Parsea/valida `TRASLADO`, registra, encola, respuestas. |
 | `src/services/validation.js` | Parser y validación de comandos de traslado. |
 | `src/services/papeleriaService.js` | Orquesta asignación de papelería + alertas. |
@@ -97,6 +98,10 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 | `src/services/posResourceValidation.js` | Parser, validación `\bTI\b` + empresa única y cálculo de URL con puerto. |
 | `src/services/raffleService.js` | Orquesta rifas diarias/festivos en SuperFlex. |
 | `src/services/raffleScheduler.js` | Planificador diario automático de rifas (`05:00` COT). |
+| `src/services/cashClosingService.js` | Orquesta cierre/apertura diaria de cajas en BusinessNET, captura y correo. |
+| `src/services/cashClosingScheduler.js` | Planificador diario automático de cierre de cajas (`06:30` COT). |
+| `src/services/cashClosingEmailClient.js` | Envío del reporte HTML con captura inline vía Google Apps Script. |
+| `src/automation/cashClosing.js` | Automatización Puppeteer en BusinessNET (`Cierre caja diaria zona`). |
 | `src/services/superflexClient.js` | Cliente HTTP a workers SuperFlex (`/assign`, `/reset-password`, `/raffle/create-and-approve`, `/pos-resource/change`, `/mac`). |
 | `src/services/superflexMutex.js` | Mutex por empresa (serializa operaciones). |
 | `src/services/paperAlertService.js` | Alertas LOW/EXHAUSTED de inventario por WhatsApp. |
@@ -127,8 +132,8 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 ## 7. Frontend ↔ Backend ↔ APIs
 
 - El frontend es HTML/CSS/JS embebido (`src/views/index.js`) servido por Express; `public/picker.js` para selección de fecha/hora.
-- Páginas: `/`, `/dashboard`, `/history`, `/history/:id`, `/numbers`, `/users`, `/superflex`, `/rifas-loterias`, `/schedules`, `/schedules/new`, `/login`, `/logout`.
-- API REST (`/api`): `me`, `dashboard`, `history`, `history/:id`, `qr`, `allowed-numbers` (CRUD), `users` (CRUD), `superflex/macs`, `papeleria`, `password-resets`, `paper-alerts`, `pos-resources`, `raffles/lotteries`, `raffles/settings`, `raffles/executions`, `raffles/execute`, `schedules` (CRUD + cancel), `health` (público).
+- Páginas: `/`, `/dashboard`, `/history`, `/history/:id`, `/numbers`, `/users`, `/superflex`, `/rifas-loterias`, `/cierre-cajas`, `/schedules`, `/schedules/new`, `/login`, `/logout`.
+- API REST (`/api`): `me`, `dashboard`, `history`, `history/:id`, `qr`, `allowed-numbers` (CRUD), `users` (CRUD), `superflex/macs`, `papeleria`, `password-resets`, `paper-alerts`, `pos-resources`, `raffles/lotteries`, `raffles/settings`, `raffles/executions`, `raffles/execute`, `cash-closing/settings`, `cash-closing/executions`, `cash-closing/execute`, `schedules` (CRUD + cancel), `health` (público).
 - Autenticación API: cookie de sesión o Basic Auth; mutaciones `/api/*` validan Origin/Referer.
 
 ## 8. Base de datos (SQLite) — entidades principales
@@ -144,7 +149,8 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 - `password_reset_requests` — reinicios de contraseña.
 - `paper_inventory_alert_state` / `paper_inventory_alert_logs` — estado e historial de alertas de inventario.
 - `raffle_lottery_config` / `raffle_executions` — configuración de loterías por día/festivo y registro de creación/aprobación de rifas en SuperFlex.
-- `app_settings` — parámetros globales del panel (ej. activar/desactivar ejecución automática diaria de rifas `raffle_auto_enabled`).
+- `app_settings` — parámetros globales del panel (ej. activar/desactivar ejecución automática diaria de rifas `raffle_auto_enabled`, cierre de cajas `cash_closing_auto_enabled`).
+- `cash_closing_executions` — trazabilidad diaria del cierre del día anterior, apertura del día actual, captura PNG y envío de correo.
 - `pos_resource_requests` — trazabilidad de cambios Módem/Radio en `MF-URL-PRINCIPAL` por Punto de Venta.
 
 Sin credenciales en la BD; datos sensibles solo vía entorno.

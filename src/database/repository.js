@@ -1837,6 +1837,179 @@ function isRaffleAutoExecutionEnabled(defaultValue = true) {
   return v === '1' || v === 'true';
 }
 
+function isCashClosingAutoExecutionEnabled(defaultValue = true) {
+  const row = getAppSetting('cash_closing_auto_enabled');
+  if (!row) return Boolean(defaultValue);
+  const v = String(row.value || '').trim().toLowerCase();
+  return v === '1' || v === 'true';
+}
+
+// ---------------------------------------------------------------------
+// CASH CLOSING EXECUTIONS (Cierre y apertura diaria de cajas BusinessNET)
+// ---------------------------------------------------------------------
+
+function createCashClosingExecution(data) {
+  const db = getDb();
+  const now = nowLocal();
+  const res = db
+    .prepare(
+      `INSERT INTO cash_closing_executions
+         (execution_date, close_date, open_date, started_at, completed_at,
+          close_multired_status, close_servired_status,
+          close_daily_period_status, close_zone_periods_status,
+          open_daily_period_status, open_servired_status, open_multired_status,
+          final_validation_status, screenshot_path, email_status,
+          email_recipients_count, email_sent_at, email_error,
+          overall_status, failed_stage, error_message, triggered_by,
+          created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      data.execution_date,
+      data.close_date,
+      data.open_date,
+      data.started_at || now,
+      data.completed_at || null,
+      data.close_multired_status || 'PENDING',
+      data.close_servired_status || 'PENDING',
+      data.close_daily_period_status || 'PENDING',
+      data.close_zone_periods_status || 'PENDING',
+      data.open_daily_period_status || 'PENDING',
+      data.open_servired_status || 'PENDING',
+      data.open_multired_status || 'PENDING',
+      data.final_validation_status || 'PENDING',
+      data.screenshot_path || null,
+      data.email_status || 'PENDING',
+      Number(data.email_recipients_count || 0),
+      data.email_sent_at || null,
+      data.email_error || null,
+      data.overall_status || 'PROCESSING',
+      data.failed_stage || null,
+      data.error_message || null,
+      data.triggered_by || null,
+      now,
+      now
+    );
+  return res.lastInsertRowid;
+}
+
+function getCashClosingExecutionById(id) {
+  const db = getDb();
+  return (
+    db.prepare('SELECT * FROM cash_closing_executions WHERE id = ?').get(id) || null
+  );
+}
+
+function updateCashClosingExecution(id, fields = {}) {
+  const db = getDb();
+  const allowed = [
+    'completed_at',
+    'close_multired_status',
+    'close_servired_status',
+    'close_daily_period_status',
+    'close_zone_periods_status',
+    'open_daily_period_status',
+    'open_servired_status',
+    'open_multired_status',
+    'final_validation_status',
+    'screenshot_path',
+    'email_status',
+    'email_recipients_count',
+    'email_sent_at',
+    'email_error',
+    'overall_status',
+    'failed_stage',
+    'error_message',
+  ];
+  const sets = [];
+  const params = [];
+  for (const key of allowed) {
+    if (key in fields) {
+      sets.push(`${key} = ?`);
+      params.push(fields[key]);
+    }
+  }
+  if (sets.length === 0) return false;
+  sets.push('updated_at = ?');
+  params.push(nowLocal());
+  params.push(id);
+  const res = db
+    .prepare(`UPDATE cash_closing_executions SET ${sets.join(', ')} WHERE id = ?`)
+    .run(...params);
+  return res.changes > 0;
+}
+
+function findSuccessfulCashClosingExecution(executionDate) {
+  const db = getDb();
+  return (
+    db
+      .prepare(
+        `SELECT * FROM cash_closing_executions
+          WHERE execution_date = ? AND overall_status IN ('SUCCESS', 'PARTIAL_EMAIL_FAILED')
+          ORDER BY id DESC LIMIT 1`
+      )
+      .get(String(executionDate || '').trim()) || null
+  );
+}
+
+function listCashClosingExecutions(opts = {}) {
+  const db = getDb();
+  const { date, status, limit = 50, offset = 0 } = opts;
+  const where = [];
+  const params = [];
+  if (date) {
+    where.push('execution_date = ?');
+    params.push(String(date).trim());
+  }
+  if (status) {
+    where.push('overall_status = ?');
+    params.push(String(status).trim().toUpperCase());
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  return db
+    .prepare(
+      `SELECT * FROM cash_closing_executions ${whereSql} ORDER BY id DESC LIMIT ? OFFSET ?`
+    )
+    .all(...params, limit, offset);
+}
+
+function countCashClosingExecutions(opts = {}) {
+  const db = getDb();
+  const { date, status } = opts;
+  const where = [];
+  const params = [];
+  if (date) {
+    where.push('execution_date = ?');
+    params.push(String(date).trim());
+  }
+  if (status) {
+    where.push('overall_status = ?');
+    params.push(String(status).trim().toUpperCase());
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const row = db
+    .prepare(`SELECT COUNT(*) AS c FROM cash_closing_executions ${whereSql}`)
+    .get(...params);
+  return row ? row.c : 0;
+}
+
+function recoverStaleCashClosingExecutions() {
+  const db = getDb();
+  const now = nowLocal();
+  const res = db
+    .prepare(
+      `UPDATE cash_closing_executions
+          SET overall_status = 'FAILED',
+              failed_stage = COALESCE(failed_stage, 'INTERRUPTED'),
+              error_message = COALESCE(error_message, 'Proceso interrumpido por reinicio del servidor'),
+              completed_at = COALESCE(completed_at, ?),
+              updated_at = ?
+        WHERE overall_status = 'PROCESSING'`
+    )
+    .run(now, now);
+  return res.changes || 0;
+}
+
 module.exports = {
   runInTx,
   // transfer_requests
@@ -1937,4 +2110,13 @@ module.exports = {
   getAppSetting,
   setAppSetting,
   isRaffleAutoExecutionEnabled,
+  isCashClosingAutoExecutionEnabled,
+  // cash_closing_executions
+  createCashClosingExecution,
+  getCashClosingExecutionById,
+  updateCashClosingExecution,
+  findSuccessfulCashClosingExecution,
+  listCashClosingExecutions,
+  countCashClosingExecutions,
+  recoverStaleCashClosingExecutions,
 };

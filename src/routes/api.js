@@ -7,6 +7,7 @@ const usersController = require('../controllers/usersController');
 const schedulesController = require('../controllers/schedulesController');
 const superflexController = require('../controllers/superflexController');
 const rafflesController = require('../controllers/rafflesController');
+const cashClosingController = require('../controllers/cashClosingController');
 const repo = require('../database/repository');
 
 /**
@@ -95,6 +96,14 @@ router.get('/raffles/settings', requireAuth, requireRole('admin'), rafflesContro
 router.put('/raffles/settings', requireAuth, requireRole('admin'), rafflesController.updateSettings);
 router.get('/raffles/executions', requireAuth, requireRole('admin'), rafflesController.listExecutions);
 router.post('/raffles/execute', requireAuth, requireRole('admin'), rafflesController.executeRaffles);
+
+// Cierre y Apertura de Cajas BusinessNET (solo admin)
+router.get('/cash-closing/settings', requireAuth, requireRole('admin'), cashClosingController.getSettings);
+router.put('/cash-closing/settings', requireAuth, requireRole('admin'), cashClosingController.updateSettings);
+router.get('/cash-closing/executions', requireAuth, requireRole('admin'), cashClosingController.listExecutions);
+router.post('/cash-closing/execute', requireAuth, requireRole('admin'), cashClosingController.executeNow);
+router.post('/cash-closing/executions/:id/resend-email', requireAuth, requireRole('admin'), cashClosingController.resendEmail);
+router.get('/cash-closing/executions/:id/screenshot', requireAuth, requireRole('admin'), cashClosingController.getScreenshot);
 
 // Programación de traslados (admin y scheduler)
 router.get('/schedules', requireAuth, schedulesController.listSchedules);

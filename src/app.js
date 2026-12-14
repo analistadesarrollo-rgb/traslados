@@ -17,6 +17,7 @@ const {
   renderScheduleNew,
   renderSuperflex,
   renderRaffleLotteries,
+  renderCashClosing,
 } = require('./views');
 
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
@@ -256,6 +257,10 @@ function createApp() {
   app.get('/rifas-loterias', requirePageRole('admin'), (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.send(renderRaffleLotteries(req.auth));
+  });
+  app.get('/cierre-cajas', requirePageRole('admin'), (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(renderCashClosing(req.auth));
   });
 
   // Programación de traslados (admin y scheduler)

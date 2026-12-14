@@ -160,6 +160,42 @@ const config = {
     minAllowedDate: process.env.RAFFLE_MIN_ALLOWED_DATE || '2026-12-10',
   },
 
+  cashClosing: {
+    url:
+      process.env.CASH_CLOSING_BNET_URL ||
+      'http://172.19.12.251:7089/BusinessNET-WEB/XHTML/general/login.xhtml',
+    user: process.env.CASH_CLOSING_BNET_USER || '',
+    password: process.env.CASH_CLOSING_BNET_PASSWORD || '',
+    schedulerEnabled: boolEnv('CASH_CLOSING_SCHEDULER_ENABLED', true),
+    schedulerTime: process.env.CASH_CLOSING_SCHEDULER_TIME || '06:30',
+    schedulerPollMs: intEnv('CASH_CLOSING_SCHEDULER_POLL_MS', 60 * 1000),
+    retryCooldownMs: intEnv('CASH_CLOSING_RETRY_COOLDOWN_MS', 15 * 60 * 1000),
+    timeoutMs: intEnv('CASH_CLOSING_TIMEOUT_MS', 45000),
+    screenshotsDir: path.resolve(
+      root,
+      process.env.CASH_CLOSING_SCREENSHOTS_DIR || './screenshots/cash-closing'
+    ),
+    appsScriptUrl: process.env.CASH_CLOSING_APPS_SCRIPT_URL || '',
+    appsScriptToken: process.env.CASH_CLOSING_APPS_SCRIPT_TOKEN || '',
+    emailRecipients: strList('CASH_CLOSING_EMAIL_TO', [
+      'coordinadoressoporte@grupomultired.com.co',
+      'tesoreria@grupomultired.com.co',
+      'AUXILIARCONTABLE@gruposervired.com.co',
+      'directortecnologia@gruposervired.com.co',
+      'coordinadorcontable@grupomultired.com.co',
+      'financiero@gruposervired.com.co',
+      'auxiliarcontable@grupomultired.com.co',
+      'tesoreria@gruposervired.com.co',
+      'auxiliarcartera@grupomultired.com.co',
+      'asistentecontabilidad2@gruposervired.com.co',
+      'auxopcontableyumbo@gmail.com',
+    ]),
+    zones: {
+      MULTIRED: { code: '39627', name: 'MULTIRED' },
+      SERVIRED: { code: '39628', name: 'SERVIRED' },
+    },
+  },
+
   logging: {
     level: process.env.LOG_LEVEL || 'info',
     dir: path.resolve(root, process.env.LOG_DIR || './logs'),

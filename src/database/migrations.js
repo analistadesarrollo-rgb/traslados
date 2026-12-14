@@ -454,6 +454,48 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 11,
+    name: 'create_cash_closing_executions',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS cash_closing_executions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          execution_date TEXT NOT NULL,
+          close_date TEXT NOT NULL,
+          open_date TEXT NOT NULL,
+          started_at TEXT NOT NULL,
+          completed_at TEXT,
+          close_multired_status TEXT NOT NULL DEFAULT 'PENDING',
+          close_servired_status TEXT NOT NULL DEFAULT 'PENDING',
+          close_daily_period_status TEXT NOT NULL DEFAULT 'PENDING',
+          close_zone_periods_status TEXT NOT NULL DEFAULT 'PENDING',
+          open_daily_period_status TEXT NOT NULL DEFAULT 'PENDING',
+          open_servired_status TEXT NOT NULL DEFAULT 'PENDING',
+          open_multired_status TEXT NOT NULL DEFAULT 'PENDING',
+          final_validation_status TEXT NOT NULL DEFAULT 'PENDING',
+          screenshot_path TEXT,
+          email_status TEXT NOT NULL DEFAULT 'PENDING',
+          email_recipients_count INTEGER NOT NULL DEFAULT 0,
+          email_sent_at TEXT,
+          email_error TEXT,
+          overall_status TEXT NOT NULL DEFAULT 'PROCESSING',
+          failed_stage TEXT,
+          error_message TEXT,
+          triggered_by TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_cash_closing_exec_date
+          ON cash_closing_executions (execution_date);
+        CREATE INDEX IF NOT EXISTS idx_cash_closing_exec_status
+          ON cash_closing_executions (overall_status, execution_date);
+        CREATE INDEX IF NOT EXISTS idx_cash_closing_created_at
+          ON cash_closing_executions (created_at);
+      `);
+    },
+  },
 ];
 
 /**

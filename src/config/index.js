@@ -60,6 +60,18 @@ const config = {
     qrTimeoutMs: intEnv('WA_QR_TIMEOUT_MS', 120000),
     allowedPhoneNumbers: strList('ALLOWED_PHONE_NUMBERS', []),
     browserPath: process.env.WA_BROWSER_PATH || '',
+    outageRecovery: {
+      enabled: boolEnv('WA_OUTAGE_RECOVERY_ENABLED', true),
+      minDowntimeMs: intEnv('WA_OUTAGE_MIN_DOWNTIME_MS', 60 * 1000),
+      maxLookbackMs: intEnv('WA_OUTAGE_MAX_LOOKBACK_MS', 24 * 60 * 60 * 1000),
+      syncDelayMs: intEnv('WA_OUTAGE_SYNC_DELAY_MS', 12 * 1000),
+      sendDelayMs: intEnv('WA_OUTAGE_SEND_DELAY_MS', 2500),
+      heartbeatIntervalMs: intEnv('WA_OUTAGE_HEARTBEAT_MS', 30 * 1000),
+      maxAttempts: intEnv('WA_OUTAGE_MAX_ATTEMPTS', 3),
+      message:
+        process.env.WA_OUTAGE_RECOVERY_MESSAGE ||
+        '¡Hola! Te ofrecemos disculpas por los inconvenientes presentados. Queremos informarte que nuestro servicio de atención por WhatsApp ya se encuentra disponible nuevamente. Gracias por tu comprensión.',
+    },
   },
 
   automation: {

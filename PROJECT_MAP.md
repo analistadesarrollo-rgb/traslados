@@ -86,7 +86,7 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 | `src/index.js` | Orquesta modos, migraciones, mantenimiento, señales de apagado. |
 | `src/app.js` | Express, cookies seguras, rate limit login, CSRF Origin/Referer, rutas de páginas. |
 | `src/config/index.js` | Config central desde `process.env` (defaults incluidos). |
-| `src/database/migrations.js` | Esquema versionado (v1–v11). |
+| `src/database/migrations.js` | Esquema versionado (v1–v12). |
 | `src/database/repository.js` | Toda la capa SQL (cola, solicitudes, usuarios, schedules, alertas, cierre de cajas). |
 | `src/services/transferService.js` | Parsea/valida `TRASLADO`, registra, encola, respuestas. |
 | `src/services/validation.js` | Parser y validación de comandos de traslado. |
@@ -101,6 +101,7 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 | `src/services/cashClosingService.js` | Orquesta cierre/apertura diaria de cajas en BusinessNET, captura y correo. |
 | `src/services/cashClosingScheduler.js` | Planificador diario automático de cierre de cajas (`06:30` COT). |
 | `src/services/cashClosingEmailClient.js` | Envío del reporte HTML con captura inline vía Google Apps Script. |
+| `src/services/waOutageRecoveryService.js` | Detecta mensajes WhatsApp no atendidos durante caídas del servicio y notifica al reconectarse. |
 | `src/automation/cashClosing.js` | Automatización Puppeteer en BusinessNET (`Cierre caja diaria zona`). |
 | `src/services/superflexClient.js` | Cliente HTTP a workers SuperFlex (`/assign`, `/reset-password`, `/raffle/create-and-approve`, `/pos-resource/change`, `/mac`). |
 | `src/services/superflexMutex.js` | Mutex por empresa (serializa operaciones). |
@@ -151,6 +152,7 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 - `raffle_lottery_config` / `raffle_executions` — configuración de loterías por día/festivo y registro de creación/aprobación de rifas en SuperFlex.
 - `app_settings` — parámetros globales del panel (ej. activar/desactivar ejecución automática diaria de rifas `raffle_auto_enabled`, cierre de cajas `cash_closing_auto_enabled`).
 - `cash_closing_executions` — trazabilidad diaria del cierre del día anterior, apertura del día actual, captura PNG y envío de correo.
+- `wa_outage_notifications` — registro persistente e idempotente de contactos WhatsApp pendientes de aviso tras caídas del bot.
 - `pos_resource_requests` — trazabilidad de cambios Módem/Radio en `MF-URL-PRINCIPAL` por Punto de Venta.
 
 Sin credenciales en la BD; datos sensibles solo vía entorno.

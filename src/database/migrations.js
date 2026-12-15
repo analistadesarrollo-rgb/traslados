@@ -496,6 +496,34 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 12,
+    name: 'create_wa_outage_notifications',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS wa_outage_notifications (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          outage_id TEXT NOT NULL,
+          chat_id TEXT NOT NULL,
+          phone_number TEXT,
+          last_unattended_msg_id TEXT,
+          last_unattended_at INTEGER NOT NULL,
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          attempts INTEGER NOT NULL DEFAULT 0,
+          last_error TEXT,
+          sent_at TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT,
+          UNIQUE(outage_id, chat_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_wa_outage_status
+          ON wa_outage_notifications (status, attempts);
+        CREATE INDEX IF NOT EXISTS idx_wa_outage_chat_msg
+          ON wa_outage_notifications (chat_id, last_unattended_msg_id);
+      `);
+    },
+  },
 ];
 
 /**

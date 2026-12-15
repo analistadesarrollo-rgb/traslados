@@ -6,6 +6,7 @@ const { execFileSync } = require('node:child_process');
 const qrcode = require('qrcode');
 const config = require('../config');
 const logger = require('../logger').child('whatsapp');
+const waOutageRecovery = require('../services/waOutageRecoveryService');
 
 /**
  * Cliente de WhatsApp Web (whatsapp-web.js).
@@ -527,6 +528,15 @@ function buildClient() {
     respaldarSesion().catch(() => {});
     iniciarRespaldoPeriodico();
     iniciarKeepalive(waState);
+    try {
+      waOutageRecovery.onWhatsAppReady(waClient, {
+        isConnected: () => Boolean(waState && waState.connected && !stopping),
+      });
+    } catch (err) {
+      logger.error('Error iniciando recuperación de mensajes tras reconexión', {
+        error: err.message,
+      });
+    }
   });
 
   waClient.on('disconnected', (reason) => {
@@ -536,6 +546,7 @@ function buildClient() {
     waState.reconnectCount += 1;
     detenerKeepalive();
     detenerRespaldoPeriodico();
+    waOutageRecovery.onWhatsAppDisconnected();
     logger.warn('Cliente de WhatsApp desconectado', {
       reason,
       reconnectCount: waState.reconnectCount,
@@ -716,6 +727,7 @@ async function stopWhatsApp() {
   stopping = true;
   detenerKeepalive();
   detenerRespaldoPeriodico();
+  waOutageRecovery.onWhatsAppDisconnected();
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;

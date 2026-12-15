@@ -2010,6 +2010,119 @@ function recoverStaleCashClosingExecutions() {
   return res.changes || 0;
 }
 
+// ---------------------------------------------------------------------
+// WHATSAPP OUTAGE RECOVERY (mensajes no atendidos durante caída)
+// ---------------------------------------------------------------------
+
+function getWaLastOnlineAt() {
+  const row = getAppSetting('wa_last_online_at');
+  if (!row) return null;
+  const num = Number(row.value);
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+function setWaLastOnlineAt(epochMs) {
+  const ts = Number(epochMs);
+  if (!Number.isFinite(ts) || ts <= 0) return null;
+  return setAppSetting('wa_last_online_at', String(Math.floor(ts)), 'whatsapp');
+}
+
+function enqueueWaOutageNotification({
+  outage_id,
+  chat_id,
+  phone_number = null,
+  last_unattended_msg_id = null,
+  last_unattended_at,
+}) {
+  const db = getDb();
+  const chat = String(chat_id || '').trim();
+  const msgId = last_unattended_msg_id ? String(last_unattended_msg_id).trim() : null;
+  if (!chat) return null;
+
+  // Evitar notificar dos veces el mismo último mensaje entrante aunque ocurran múltiples reinicios
+  if (msgId) {
+    const alreadySentSameMsg = db
+      .prepare(
+        `SELECT id FROM wa_outage_notifications
+          WHERE chat_id = ? AND last_unattended_msg_id = ? AND status = 'SENT'
+          LIMIT 1`
+      )
+      .get(chat, msgId);
+    if (alreadySentSameMsg) return null;
+  }
+
+  const now = nowLocal();
+  const res = db
+    .prepare(
+      `INSERT OR IGNORE INTO wa_outage_notifications
+         (outage_id, chat_id, phone_number, last_unattended_msg_id, last_unattended_at,
+          status, attempts, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'PENDING', 0, ?, ?)`
+    )
+    .run(
+      String(outage_id),
+      chat,
+      phone_number ? String(phone_number) : null,
+      msgId,
+      Number(last_unattended_at || Date.now()),
+      now,
+      now
+    );
+  return res.changes > 0 ? res.lastInsertRowid : null;
+}
+
+function listPendingWaOutageNotifications(maxAttempts = 3) {
+  const db = getDb();
+  return db
+    .prepare(
+      `SELECT * FROM wa_outage_notifications
+        WHERE status IN ('PENDING', 'FAILED') AND attempts < ?
+        ORDER BY id ASC`
+    )
+    .all(Number(maxAttempts));
+}
+
+function markWaOutageNotificationSent(id) {
+  const db = getDb();
+  const now = nowLocal();
+  const res = db
+    .prepare(
+      `UPDATE wa_outage_notifications
+          SET status = 'SENT',
+              attempts = attempts + 1,
+              last_error = NULL,
+              sent_at = ?,
+              updated_at = ?
+        WHERE id = ?`
+    )
+    .run(now, now, id);
+  return res.changes > 0;
+}
+
+function markWaOutageNotificationFailed(id, errorMessage) {
+  const db = getDb();
+  const now = nowLocal();
+  const res = db
+    .prepare(
+      `UPDATE wa_outage_notifications
+          SET status = 'FAILED',
+              attempts = attempts + 1,
+              last_error = ?,
+              updated_at = ?
+        WHERE id = ?`
+    )
+    .run(String(errorMessage || 'Error enviando notificación'), now, id);
+  return res.changes > 0;
+}
+
+function listWaOutageNotifications(opts = {}) {
+  const db = getDb();
+  const { limit = 50, offset = 0 } = opts;
+  return db
+    .prepare('SELECT * FROM wa_outage_notifications ORDER BY id DESC LIMIT ? OFFSET ?')
+    .all(limit, offset);
+}
+
 module.exports = {
   runInTx,
   // transfer_requests
@@ -2119,4 +2232,12 @@ module.exports = {
   listCashClosingExecutions,
   countCashClosingExecutions,
   recoverStaleCashClosingExecutions,
+  // wa_outage_notifications
+  getWaLastOnlineAt,
+  setWaLastOnlineAt,
+  enqueueWaOutageNotification,
+  listPendingWaOutageNotifications,
+  markWaOutageNotificationSent,
+  markWaOutageNotificationFailed,
+  listWaOutageNotifications,
 };

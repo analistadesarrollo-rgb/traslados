@@ -275,6 +275,23 @@ async function closeDialogIfOpen(page, dialogSel) {
   await waitOverlaysGone(page, 6000);
 }
 
+async function clickButtonDirect(page, buttonSel) {
+  await page.waitForSelector(buttonSel, { timeout: 15000 });
+  const result = await page.evaluate((s) => {
+    const btn = document.querySelector(s);
+    if (!btn) return { ok: false, reason: 'not-found' };
+    if (btn.disabled) return { ok: false, reason: 'disabled' };
+    if (typeof btn.scrollIntoView === 'function') {
+      btn.scrollIntoView({ block: 'center', behavior: 'instant' });
+    }
+    btn.click();
+    return { ok: true };
+  }, buttonSel);
+  if (!result.ok) {
+    throw new Error(`No se pudo pulsar el botón ${buttonSel} (${result.reason}).`);
+  }
+}
+
 async function openDialogByButton(page, buttonSel, expectedInsideSel) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     await waitOverlaysGone(page, 8000);
@@ -769,7 +786,7 @@ async function closeDailyPeriodIfOpen(page, closeDateDisplay) {
       sel.STATE_VALUES.CERRADO,
       'Cerrado'
     );
-    await page.click(sel.TAB2_DAILY.dialogSaveButton);
+    await clickButtonDirect(page, sel.TAB2_DAILY.dialogSaveButton);
     await waitAjaxIdle(page);
     await waitMs(600);
     await waitAjaxIdle(page);
@@ -840,7 +857,7 @@ async function closeZonePeriodIfOpen(page, { code, name }, closeDateDisplay) {
       sel.STATE_VALUES.CERRADO,
       'Cerrado'
     );
-    await page.click(sel.TAB2_ZONES.dialogSaveButton);
+    await clickButtonDirect(page, sel.TAB2_ZONES.dialogSaveButton);
     await waitAjaxIdle(page);
     await waitMs(600);
     await waitAjaxIdle(page);
@@ -907,7 +924,7 @@ async function openDailyPeriodIfNeeded(page, openDateDisplay) {
       sel.STATE_VALUES.ABIERTO,
       'Abierto'
     );
-    await page.click(sel.TAB2_DAILY.dialogSaveButton);
+    await clickButtonDirect(page, sel.TAB2_DAILY.dialogSaveButton);
     await waitAjaxIdle(page);
     await waitMs(600);
     await waitAjaxIdle(page);
@@ -980,7 +997,7 @@ async function openZonePeriodIfNeeded(page, { code, name }, openDateDisplay) {
       sel.STATE_VALUES.ABIERTO,
       'Abierto'
     );
-    await page.click(sel.TAB2_ZONES.dialogSaveButton);
+    await clickButtonDirect(page, sel.TAB2_ZONES.dialogSaveButton);
     await waitMs(800);
     await waitAjaxIdle(page, 20000);
     await waitMs(800);

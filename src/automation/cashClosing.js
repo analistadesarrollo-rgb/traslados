@@ -131,10 +131,15 @@ async function setInputText(page, inputSel, value) {
 
 async function setFilterInputAndSearch(page, filterSel, value) {
   await page.waitForSelector(filterSel, { visible: true, timeout: 15000 });
+  const currentVal = await page.evaluate((s) => document.querySelector(s)?.value || '', filterSel);
+  const nextVal = value !== undefined && value !== null ? String(value) : '';
+  if (currentVal === nextVal && nextVal === '') {
+    return;
+  }
   await page.click(filterSel, { clickCount: 3 });
   await page.keyboard.press('Backspace');
-  if (value !== undefined && value !== null && String(value) !== '') {
-    await page.type(filterSel, String(value), { delay: 25 });
+  if (nextVal !== '') {
+    await page.type(filterSel, nextVal, { delay: 25 });
   }
   await page.evaluate((s) => {
     const el = document.querySelector(s);
@@ -142,13 +147,17 @@ async function setFilterInputAndSearch(page, filterSel, value) {
       el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter', code: 'Enter', keyCode: 13 }));
     }
   }, filterSel);
-  await waitAjaxIdle(page);
+  await waitMs(1200);
+  await waitAjaxIdle(page, 20000);
+  await waitMs(400);
 }
 
 async function selectFilterDropdown(page, selectSel, optionValue) {
   await page.waitForSelector(selectSel, { timeout: 15000 });
   await page.select(selectSel, optionValue);
-  await waitAjaxIdle(page);
+  await waitMs(800);
+  await waitAjaxIdle(page, 20000);
+  await waitMs(400);
 }
 
 async function selectPrimeOneMenu(page, containerSel, selectSel, targetValue, targetLabelHint) {
@@ -386,8 +395,8 @@ async function switchTab(page, tabSel, expectedVisibleSelector = null) {
 }
 
 async function readDailyPeriodsRows(page, { fechaIni = '', estado = sel.STATE_VALUES.ALL } = {}) {
-  await setFilterInputAndSearch(page, sel.TAB2_DAILY.filterFechaIni, fechaIni);
   await selectFilterDropdown(page, sel.TAB2_DAILY.filterEstado, estado);
+  await setFilterInputAndSearch(page, sel.TAB2_DAILY.filterFechaIni, fechaIni);
   return page.evaluate((tableSel) => {
     const dt = document.querySelector(tableSel);
     if (!dt) return [];
@@ -415,9 +424,9 @@ async function readZonePeriodsRows(
   page,
   { zona = '', fecha = '', estado = sel.STATE_VALUES.ALL } = {}
 ) {
+  await selectFilterDropdown(page, sel.TAB2_ZONES.filterEstado, estado);
   await setFilterInputAndSearch(page, sel.TAB2_ZONES.filterZona, zona);
   await setFilterInputAndSearch(page, sel.TAB2_ZONES.filterFecha, fecha);
-  await selectFilterDropdown(page, sel.TAB2_ZONES.filterEstado, estado);
   return page.evaluate((tableSel) => {
     const dt = document.querySelector(tableSel);
     if (!dt) return [];

@@ -542,6 +542,47 @@ async function loginAndOpenModule(page, credentials, timeoutMs) {
   await dismissWarningDialog(page);
 }
 
+/**
+ * Cierra explícitamente la sesión activa en BusinessNET antes de cerrar el navegador
+ * para liberar la sesión del usuario en el servidor. Nunca propaga excepciones.
+ */
+async function logoutBusinessNet(page) {
+  try {
+    if (!page || page.isClosed()) return;
+    const currentUrl = page.url() || '';
+    if (!currentUrl || /login\.xhtml/i.test(currentUrl)) return;
+
+    await closeDialogIfOpen(page, sel.TAB2_DAILY.dialog).catch(() => {});
+    await closeDialogIfOpen(page, sel.TAB2_ZONES.dialog).catch(() => {});
+    await dismissWarningDialog(page).catch(() => {});
+
+    const clicked = await page
+      .evaluate(() => {
+        const candidates = Array.from(document.querySelectorAll('a, button')).filter((el) =>
+          /cerrar\s*sesi[oó]n/i.test((el.innerText || el.title || '').trim())
+        );
+        if (candidates.length === 0) return null;
+        const visible = candidates.find((el) => {
+          const r = el.getBoundingClientRect();
+          const st = window.getComputedStyle(el);
+          return r.width > 0 && r.height > 0 && st.display !== 'none' && st.visibility !== 'hidden';
+        });
+        const target = visible || candidates[0];
+        target.click();
+        return { id: target.id || null, text: (target.innerText || '').trim() };
+      })
+      .catch(() => null);
+
+    if (clicked) {
+      await page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 10000 }).catch(() => {});
+      await waitMs(500);
+      logger.info('Sesión cerrada en BusinessNET', { finalUrl: page.url() });
+    }
+  } catch (err) {
+    logger.warn('No se pudo cerrar explícitamente la sesión en BusinessNET', { error: err.message });
+  }
+}
+
 async function switchTab(page, tabSel, expectedVisibleSelector = null) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     if (attempt > 1) {
@@ -1003,6 +1044,7 @@ async function executeCashClosingFlow({
   };
 
   let browser = null;
+  let page = null;
   let stage = 'LOGIN';
   try {
     const exe = resolveChromeExecutable();
@@ -1019,7 +1061,7 @@ async function executeCashClosingFlow({
       defaultViewport: { width: 1440, height: 1024 },
     });
 
-    const page = await browser.newPage();
+    page = await browser.newPage();
     page.setDefaultTimeout(timeoutMs);
 
     logger.info('Iniciando sesión en BusinessNET para cierre y apertura de cajas', {
@@ -1181,6 +1223,9 @@ async function executeCashClosingFlow({
     });
     return result;
   } finally {
+    if (page) {
+      await logoutBusinessNet(page);
+    }
     if (browser) {
       await browser.close().catch(() => {});
     }

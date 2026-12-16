@@ -14,6 +14,67 @@ const emailClient = require('./cashClosingEmailClient');
  */
 
 const runMutex = new Mutex();
+let whatsappNotifier = null;
+
+function setWhatsappNotifier(fn) {
+  whatsappNotifier = typeof fn === 'function' ? fn : null;
+}
+
+function normalizeColombiaPhone(raw) {
+  const digits = String(raw || '').replace(/[^0-9]/g, '');
+  if (!digits) return '';
+  return digits.length === 10 ? `57${digits}` : digits;
+}
+
+function buildWhatsAppConfirmationMessage({ closeDateDisplay, openDateDisplay, recipientsCount }) {
+  return [
+    '✅ *Cierre y Apertura de Cajas Completado*',
+    '',
+    `• Cierre realizado: ${closeDateDisplay} (SERVIRED y MULTIRED)`,
+    `• Apertura realizada: ${openDateDisplay} (SERVIRED y MULTIRED)`,
+    `• Reporte por correo: Enviado correctamente (${recipientsCount} destinatarios)`,
+  ].join('\n');
+}
+
+/**
+ * Envía confirmación secuencial por WhatsApp tras completarse BusinessNET y el correo.
+ * Nunca propaga excepciones para proteger el estado SUCCESS del proceso principal.
+ */
+async function notifyCashClosingSuccessViaWhatsApp({
+  closeDateDisplay,
+  openDateDisplay,
+  recipientsCount,
+  phones,
+  notifier,
+}) {
+  const sendFn = typeof notifier === 'function' ? notifier : whatsappNotifier;
+  if (typeof sendFn !== 'function' || !Array.isArray(phones) || phones.length === 0) {
+    return { sent: 0, skipped: true };
+  }
+
+  const message = buildWhatsAppConfirmationMessage({
+    closeDateDisplay,
+    openDateDisplay,
+    recipientsCount,
+  });
+
+  let sent = 0;
+  for (const rawPhone of phones) {
+    const phone = normalizeColombiaPhone(rawPhone);
+    if (!phone) continue;
+    try {
+      await sendFn(phone, message);
+      sent += 1;
+      logger.info('Confirmación WhatsApp de cierre de cajas enviada', { phone });
+    } catch (err) {
+      logger.warn('No se pudo enviar confirmación WhatsApp de cierre de cajas', {
+        phone,
+        error: err.message,
+      });
+    }
+  }
+  return { sent, skipped: false };
+}
 
 function getColombiaIsoDate(now = new Date()) {
   return new Intl.DateTimeFormat('en-CA', {
@@ -176,15 +237,23 @@ async function executeCashClosing({
     });
 
     if (emailRes.ok) {
+      const sentCount = emailRes.recipientsCount || recipients.length;
       stateRepo.updateCashClosingExecution(executionId, {
         email_status: 'SUCCESS',
-        email_recipients_count: emailRes.recipientsCount || recipients.length,
+        email_recipients_count: sentCount,
         email_sent_at: nowColombiaStamp(),
         email_error: null,
         overall_status: 'SUCCESS',
         failed_stage: null,
         error_message: null,
         completed_at: nowColombiaStamp(),
+      });
+      await notifyCashClosingSuccessViaWhatsApp({
+        closeDateDisplay: dates.closeDateDisplay,
+        openDateDisplay: dates.openDateDisplay,
+        recipientsCount: sentCount,
+        phones: cfg.whatsappNotifyPhones,
+        notifier: deps.whatsappNotifier,
       });
       return {
         ok: true,
@@ -257,21 +326,29 @@ async function resendReportEmail(executionId, { deps = {} } = {}) {
   });
 
   if (emailRes.ok) {
+    const sentCount = emailRes.recipientsCount || recipients.length;
     stateRepo.updateCashClosingExecution(execRow.id, {
       email_status: 'SUCCESS',
-      email_recipients_count: emailRes.recipientsCount || recipients.length,
+      email_recipients_count: sentCount,
       email_sent_at: nowColombiaStamp(),
       email_error: null,
       overall_status: 'SUCCESS',
       failed_stage: null,
       error_message: null,
     });
+    await notifyCashClosingSuccessViaWhatsApp({
+      closeDateDisplay: execRow.close_date,
+      openDateDisplay: execRow.open_date,
+      recipientsCount: sentCount,
+      phones: cfg.whatsappNotifyPhones,
+      notifier: deps.whatsappNotifier,
+    });
     return {
       ok: true,
       executionId: execRow.id,
       emailStatus: 'SUCCESS',
       overallStatus: 'SUCCESS',
-      recipientsCount: emailRes.recipientsCount || recipients.length,
+      recipientsCount: sentCount,
     };
   }
 
@@ -296,4 +373,6 @@ module.exports = {
   computeCashClosingDates,
   executeCashClosing,
   resendReportEmail,
+  setWhatsappNotifier,
+  notifyCashClosingSuccessViaWhatsApp,
 };

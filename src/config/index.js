@@ -202,6 +202,10 @@ const config = {
       'asistentecontabilidad2@gruposervired.com.co',
       'auxopcontableyumbo@gmail.com',
     ]),
+    whatsappNotifyPhones: strList('CASH_CLOSING_WHATSAPP_TO', [
+      '573174420518',
+      '573183663283',
+    ]),
     zones: {
       MULTIRED: { code: '39627', name: 'MULTIRED' },
       SERVIRED: { code: '39628', name: 'SERVIRED' },

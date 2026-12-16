@@ -373,3 +373,110 @@ test('API /api/cash-closing/* valida roles, interruptor y listados', async () =>
   assert.equal(rExecs.status, 200);
   assert.equal(Array.isArray(rExecs.body.items), true);
 });
+
+test('executeCashClosing envía confirmación WhatsApp en orden secuencial tras éxito de correo y tolera fallos', async () => {
+  const sentLog = [];
+  let failEmail = true;
+  let failFirstPhone = false;
+
+  const fakeAutomation = {
+    async executeCashClosingFlow({ screenshotPath }) {
+      fs.mkdirSync(path.dirname(screenshotPath), { recursive: true });
+      fs.writeFileSync(screenshotPath, Buffer.from('fake-png-content'));
+      return {
+        ok: true,
+        closeMultiredStatus: 'SUCCESS',
+        closeServiredStatus: 'SUCCESS',
+        closeDailyPeriodStatus: 'SUCCESS',
+        closeZonePeriodsStatus: 'SUCCESS',
+        openDailyPeriodStatus: 'SUCCESS',
+        openServiredStatus: 'SUCCESS',
+        openMultiredStatus: 'SUCCESS',
+        finalValidationStatus: 'SUCCESS',
+        screenshotPath,
+      };
+    },
+  };
+
+  const fakeMailer = {
+    async sendCashClosingReportEmail({ recipients }) {
+      if (failEmail) return { ok: false, error: 'Fallo correo' };
+      return { ok: true, recipientsCount: recipients.length };
+    },
+  };
+
+  const fakeWhatsappNotifier = async (phone, text) => {
+    if (failFirstPhone && phone === '573174420518') {
+      throw new Error('Error simulado en primer número');
+    }
+    sentLog.push({ phone, text });
+  };
+
+  const fakeCfg = {
+    screenshotsDir: tmpDir,
+    appsScriptUrl: 'https://script.google.com/macros/s/test/exec',
+    appsScriptToken: 'tok-test',
+    emailRecipients: ['a@test.com', 'b@test.com'],
+    whatsappNotifyPhones: ['3174420518', '3183663283'],
+    zones: {
+      MULTIRED: { code: '39627', name: 'MULTIRED' },
+      SERVIRED: { code: '39628', name: 'SERVIRED' },
+    },
+  };
+
+  // 1) Si falla el correo, NO envía confirmación por WhatsApp
+  const resFailMail = await cashClosingService.executeCashClosing({
+    now: new Date('2026-12-17T11:30:00Z'),
+    triggeredBy: 'test',
+    deps: {
+      repo,
+      automation: fakeAutomation,
+      emailClient: fakeMailer,
+      whatsappNotifier: fakeWhatsappNotifier,
+      config: fakeCfg,
+    },
+  });
+  assert.equal(resFailMail.ok, false);
+  assert.equal(sentLog.length, 0);
+
+  // 2) Al reenviar el correo con éxito, envía WhatsApp en el orden exacto: 3174420518 -> 3183663283
+  failEmail = false;
+  const resResend = await cashClosingService.resendReportEmail(resFailMail.executionId, {
+    deps: {
+      repo,
+      emailClient: fakeMailer,
+      whatsappNotifier: fakeWhatsappNotifier,
+      config: fakeCfg,
+    },
+  });
+  assert.equal(resResend.ok, true);
+  assert.deepEqual(
+    sentLog.map((x) => x.phone),
+    ['573174420518', '573183663283']
+  );
+  assert.match(sentLog[0].text, /16\/12\/2026/);
+  assert.match(sentLog[0].text, /17\/12\/2026/);
+  assert.match(sentLog[0].text, /2 destinatarios/);
+
+  // 3) Si falla el envío al primer número, igual intenta el segundo y el flujo sigue en SUCCESS
+  sentLog.length = 0;
+  failFirstPhone = true;
+  const resFull = await cashClosingService.executeCashClosing({
+    now: new Date('2026-12-18T11:30:00Z'),
+    triggeredBy: 'scheduler',
+    deps: {
+      repo,
+      automation: fakeAutomation,
+      emailClient: fakeMailer,
+      whatsappNotifier: fakeWhatsappNotifier,
+      config: fakeCfg,
+    },
+  });
+  assert.equal(resFull.ok, true);
+  assert.equal(resFull.overallStatus, 'SUCCESS');
+  assert.equal(resFull.emailStatus, 'SUCCESS');
+  assert.deepEqual(
+    sentLog.map((x) => x.phone),
+    ['573183663283']
+  );
+});

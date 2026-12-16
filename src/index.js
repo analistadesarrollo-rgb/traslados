@@ -16,6 +16,7 @@ const scheduler = require('./scheduler');
 const paperInventoryMonitor = require('./services/paperInventoryMonitor');
 const raffleScheduler = require('./services/raffleScheduler');
 const cashClosingScheduler = require('./services/cashClosingScheduler');
+const cashClosingService = require('./services/cashClosingService');
 const superflexMutex = require('./services/superflexMutex');
 const automationBrowser = require('./automation/browser');
 
@@ -137,21 +138,30 @@ async function main() {
     scheduler.start();
 
     if (modes.whatsapp) {
+      const sendToPhone = async (targetPhone, text) => {
+        const cli = whatsapp.getCurrentClient() || waClient;
+        if (!cli) throw new Error('Cliente WhatsApp no inicializado');
+        const digits = String(targetPhone || '').replace(/[^0-9]/g, '');
+        let targetChatId = `${digits}@c.us`;
+        if (typeof cli.getNumberId === 'function') {
+          const numberId = await cli.getNumberId(digits).catch(() => null);
+          if (numberId && numberId._serialized) {
+            targetChatId = numberId._serialized;
+          }
+        }
+        await cli.sendMessage(targetChatId, text);
+      };
+
       paperInventoryMonitor.start({
         isReady: () => Boolean(global.__waState && global.__waState.connected),
-        sendToPhone: async (targetPhone, alertText) => {
-          const cli = whatsapp.getCurrentClient() || waClient;
-          if (!cli) throw new Error('Cliente WhatsApp no inicializado');
-          const digits = String(targetPhone || '').replace(/[^0-9]/g, '');
-          let targetChatId = `${digits}@c.us`;
-          if (typeof cli.getNumberId === 'function') {
-            const numberId = await cli.getNumberId(digits).catch(() => null);
-            if (numberId && numberId._serialized) {
-              targetChatId = numberId._serialized;
-            }
-          }
-          await cli.sendMessage(targetChatId, alertText);
-        },
+        sendToPhone,
+      });
+
+      cashClosingService.setWhatsappNotifier(async (targetPhone, text) => {
+        if (!global.__waState || !global.__waState.connected) {
+          throw new Error('WhatsApp no está conectado');
+        }
+        await sendToPhone(targetPhone, text);
       });
     }
     raffleScheduler.start();

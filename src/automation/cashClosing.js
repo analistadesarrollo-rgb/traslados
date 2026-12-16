@@ -129,6 +129,93 @@ async function setInputText(page, inputSel, value) {
   await waitMs(250);
 }
 
+async function setPrimeCalendarDate(page, inputSel, dateDisplay) {
+  const match = String(dateDisplay || '').trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (!match) {
+    throw new Error(`Formato de fecha inválido para calendario PrimeFaces: ${dateDisplay}`);
+  }
+  const day = String(Number.parseInt(match[1], 10));
+  const monthIdx = String(Number.parseInt(match[2], 10) - 1);
+  const year = String(Number.parseInt(match[3], 10));
+
+  await page.waitForSelector(inputSel, { visible: true, timeout: 15000 });
+
+  const clickedTrigger = await page.evaluate((s) => {
+    const el = document.querySelector(s);
+    const btn =
+      el && el.parentElement
+        ? el.parentElement.querySelector('button.ui-datepicker-trigger')
+        : null;
+    if (btn) {
+      btn.click();
+      return true;
+    }
+    return false;
+  }, inputSel);
+
+  if (clickedTrigger) {
+    const dpVisible = await page
+      .waitForSelector('#ui-datepicker-div', { visible: true, timeout: 4000 })
+      .then(() => true)
+      .catch(() => false);
+
+    if (dpVisible) {
+      const hasYearSelect = await page.$('#ui-datepicker-div select.ui-datepicker-year');
+      if (hasYearSelect) {
+        const curYear = await page.evaluate(
+          () => document.querySelector('#ui-datepicker-div select.ui-datepicker-year')?.value || ''
+        );
+        if (curYear !== year) {
+          await page.select('#ui-datepicker-div select.ui-datepicker-year', year).catch(() => {});
+          await waitMs(200);
+        }
+      }
+
+      const hasMonthSelect = await page.$('#ui-datepicker-div select.ui-datepicker-month');
+      if (hasMonthSelect) {
+        const curMonth = await page.evaluate(
+          () => document.querySelector('#ui-datepicker-div select.ui-datepicker-month')?.value || ''
+        );
+        if (curMonth !== monthIdx) {
+          await page.select('#ui-datepicker-div select.ui-datepicker-month', monthIdx).catch(() => {});
+          await waitMs(200);
+        }
+      }
+
+      await page.evaluate((targetDay) => {
+        const cells = Array.from(
+          document.querySelectorAll('#ui-datepicker-div tbody td:not(.ui-datepicker-other-month)')
+        );
+        for (const td of cells) {
+          const link = td.querySelector('a.ui-state-default');
+          if (link && link.textContent.trim() === targetDay) {
+            link.click();
+            return true;
+          }
+        }
+        return false;
+      }, day);
+
+      await waitMs(350);
+      await waitAjaxIdle(page, 15000);
+    }
+  }
+
+  const currentVal = await page.evaluate(
+    (s) => document.querySelector(s)?.value?.trim() || '',
+    inputSel
+  );
+  if (currentVal !== dateDisplay) {
+    await setInputText(page, inputSel, dateDisplay);
+    await page.evaluate((s) => {
+      const el = document.querySelector(s);
+      if (el) el.focus();
+    }, inputSel);
+    await page.keyboard.press('Enter').catch(() => {});
+    await waitAjaxIdle(page, 15000);
+  }
+}
+
 async function waitOverlaysGone(page, timeoutMs = 8000) {
   await page
     .waitForFunction(
@@ -143,6 +230,49 @@ async function waitOverlaysGone(page, timeoutMs = 8000) {
       { timeout: timeoutMs }
     )
     .catch(() => {});
+}
+
+async function closeDialogIfOpen(page, dialogSel) {
+  const isVisible = await page
+    .evaluate((dSel) => {
+      const dlg = document.querySelector(dSel);
+      if (!dlg) return false;
+      const r = dlg.getBoundingClientRect();
+      const st = window.getComputedStyle(dlg);
+      return r.width > 0 && r.height > 0 && st.display !== 'none' && st.visibility !== 'hidden';
+    }, dialogSel)
+    .catch(() => false);
+
+  if (!isVisible) return;
+
+  const closeSel = `${dialogSel} .ui-dialog-titlebar-close`;
+  const clicked = await page
+    .click(closeSel)
+    .then(() => true)
+    .catch(() => false);
+  if (!clicked) {
+    await page
+      .evaluate((cSel) => {
+        const btn = document.querySelector(cSel);
+        if (btn) btn.click();
+      }, closeSel)
+      .catch(() => {});
+  }
+
+  await page
+    .waitForFunction(
+      (dSel) => {
+        const dlg = document.querySelector(dSel);
+        if (!dlg) return true;
+        const r = dlg.getBoundingClientRect();
+        const st = window.getComputedStyle(dlg);
+        return r.width === 0 || r.height === 0 || st.display === 'none' || st.visibility === 'hidden';
+      },
+      { timeout: 6000 },
+      dialogSel
+    )
+    .catch(() => {});
+  await waitOverlaysGone(page, 6000);
 }
 
 async function openDialogByButton(page, buttonSel, expectedInsideSel) {
@@ -584,26 +714,32 @@ async function closeDailyPeriodIfOpen(page, closeDateDisplay) {
   if (!target.editButtonId) {
     throw new Error(`El registro diario del ${closeDateDisplay} no tiene botón Editar visible.`);
   }
-  await openDialogByButton(
-    page,
-    '#' + target.editButtonId.replace(/:/g, '\\:'),
-    sel.TAB2_DAILY.dialogEstadoContainer
-  );
+  try {
+    await openDialogByButton(
+      page,
+      '#' + target.editButtonId.replace(/:/g, '\\:'),
+      sel.TAB2_DAILY.dialogEstadoContainer
+    );
 
-  await selectPrimeOneMenu(
-    page,
-    sel.TAB2_DAILY.dialogEstadoContainer,
-    sel.TAB2_DAILY.dialogEstadoSelect,
-    sel.STATE_VALUES.CERRADO,
-    'Cerrado'
-  );
-  await page.click(sel.TAB2_DAILY.dialogSaveButton);
-  await waitAjaxIdle(page);
+    await selectPrimeOneMenu(
+      page,
+      sel.TAB2_DAILY.dialogEstadoContainer,
+      sel.TAB2_DAILY.dialogEstadoSelect,
+      sel.STATE_VALUES.CERRADO,
+      'Cerrado'
+    );
+    await page.click(sel.TAB2_DAILY.dialogSaveButton);
+    await waitAjaxIdle(page);
+    await waitMs(600);
+    await waitAjaxIdle(page);
 
-  const msgs = await readPrimeMessages(page);
-  const errMsg = msgs.find((m) => m.isError);
-  if (errMsg) {
-    throw new Error(`Error guardando cierre de período diario ${closeDateDisplay}: ${errMsg.text}`);
+    const msgs = await readPrimeMessages(page);
+    const errMsg = msgs.find((m) => m.isError || m.isWarn);
+    if (errMsg) {
+      throw new Error(`Error guardando cierre de período diario ${closeDateDisplay}: ${errMsg.text}`);
+    }
+  } finally {
+    await closeDialogIfOpen(page, sel.TAB2_DAILY.dialog);
   }
 
   const verify = await readDailyPeriodsRows(page, {
@@ -649,26 +785,32 @@ async function closeZonePeriodIfOpen(page, { code, name }, closeDateDisplay) {
   if (!target.editButtonId) {
     throw new Error(`La fila de ${name} (${closeDateDisplay}) no tiene botón Editar visible.`);
   }
-  await openDialogByButton(
-    page,
-    '#' + target.editButtonId.replace(/:/g, '\\:'),
-    sel.TAB2_ZONES.dialogEstadoContainer
-  );
+  try {
+    await openDialogByButton(
+      page,
+      '#' + target.editButtonId.replace(/:/g, '\\:'),
+      sel.TAB2_ZONES.dialogEstadoContainer
+    );
 
-  await selectPrimeOneMenu(
-    page,
-    sel.TAB2_ZONES.dialogEstadoContainer,
-    sel.TAB2_ZONES.dialogEstadoSelect,
-    sel.STATE_VALUES.CERRADO,
-    'Cerrado'
-  );
-  await page.click(sel.TAB2_ZONES.dialogSaveButton);
-  await waitAjaxIdle(page);
+    await selectPrimeOneMenu(
+      page,
+      sel.TAB2_ZONES.dialogEstadoContainer,
+      sel.TAB2_ZONES.dialogEstadoSelect,
+      sel.STATE_VALUES.CERRADO,
+      'Cerrado'
+    );
+    await page.click(sel.TAB2_ZONES.dialogSaveButton);
+    await waitAjaxIdle(page);
+    await waitMs(600);
+    await waitAjaxIdle(page);
 
-  const msgs = await readPrimeMessages(page);
-  const errMsg = msgs.find((m) => m.isError);
-  if (errMsg) {
-    throw new Error(`Error cerrando período de ${name} (${closeDateDisplay}): ${errMsg.text}`);
+    const msgs = await readPrimeMessages(page);
+    const errMsg = msgs.find((m) => m.isError || m.isWarn);
+    if (errMsg) {
+      throw new Error(`Error cerrando período de ${name} (${closeDateDisplay}): ${errMsg.text}`);
+    }
+  } finally {
+    await closeDialogIfOpen(page, sel.TAB2_ZONES.dialog);
   }
 
   const verify = await readZonePeriodsRows(page, {
@@ -705,31 +847,43 @@ async function openDailyPeriodIfNeeded(page, openDateDisplay) {
     );
   }
 
-  await openDialogByButton(page, sel.TAB2_DAILY.addButton, sel.TAB2_DAILY.dialogFechaIni);
+  try {
+    await openDialogByButton(page, sel.TAB2_DAILY.addButton, sel.TAB2_DAILY.dialogFechaIni);
 
-  await setInputText(page, sel.TAB2_DAILY.dialogFechaIni, openDateDisplay);
-  await setInputText(page, sel.TAB2_DAILY.dialogFechaFin, openDateDisplay);
-  await selectPrimeOneMenu(
-    page,
-    sel.TAB2_DAILY.dialogTipoContainer,
-    sel.TAB2_DAILY.dialogTipoSelect,
-    sel.PERIOD_TYPE_VALUES.DIARIA,
-    'Diaria'
-  );
-  await selectPrimeOneMenu(
-    page,
-    sel.TAB2_DAILY.dialogEstadoContainer,
-    sel.TAB2_DAILY.dialogEstadoSelect,
-    sel.STATE_VALUES.ABIERTO,
-    'Abierto'
-  );
-  await page.click(sel.TAB2_DAILY.dialogSaveButton);
-  await waitAjaxIdle(page);
+    await setPrimeCalendarDate(page, sel.TAB2_DAILY.dialogFechaIni, openDateDisplay);
+    await setPrimeCalendarDate(page, sel.TAB2_DAILY.dialogFechaFin, openDateDisplay);
+    await selectPrimeOneMenu(
+      page,
+      sel.TAB2_DAILY.dialogTipoContainer,
+      sel.TAB2_DAILY.dialogTipoSelect,
+      sel.PERIOD_TYPE_VALUES.DIARIA,
+      'Diaria'
+    );
+    await selectPrimeOneMenu(
+      page,
+      sel.TAB2_DAILY.dialogEstadoContainer,
+      sel.TAB2_DAILY.dialogEstadoSelect,
+      sel.STATE_VALUES.ABIERTO,
+      'Abierto'
+    );
+    await page.click(sel.TAB2_DAILY.dialogSaveButton);
+    await waitAjaxIdle(page);
+    await waitMs(600);
+    await waitAjaxIdle(page);
 
-  const msgs = await readPrimeMessages(page);
-  const errMsg = msgs.find((m) => m.isError);
-  if (errMsg) {
-    throw new Error(`Error creando período diario ${openDateDisplay}: ${errMsg.text}`);
+    const msgs = await readPrimeMessages(page);
+    if (msgs.length > 0) {
+      logger.info('Mensajes tras guardar período diario', {
+        openDateDisplay,
+        messages: msgs.map((m) => m.text),
+      });
+    }
+    const errMsg = msgs.find((m) => m.isError || m.isWarn);
+    if (errMsg) {
+      throw new Error(`Error creando período diario ${openDateDisplay}: ${errMsg.text}`);
+    }
+  } finally {
+    await closeDialogIfOpen(page, sel.TAB2_DAILY.dialog);
   }
 
   const verify = await readDailyPeriodsRows(page, {
@@ -763,34 +917,49 @@ async function openZonePeriodIfNeeded(page, { code, name }, openDateDisplay) {
     );
   }
 
-  await openDialogByButton(page, sel.TAB2_ZONES.addButton, sel.TAB2_ZONES.dialogZonaLupa);
+  try {
+    await openDialogByButton(page, sel.TAB2_ZONES.addButton, sel.TAB2_ZONES.dialogZonaLupa);
 
-  await selectZoneFromTerritoriosDialog(page, {
-    lupaSel: sel.TAB2_ZONES.dialogZonaLupa,
-    dialogSel: sel.TAB2_ZONES.territoriosDialog,
-    tableSel: sel.TAB2_ZONES.territoriosTable,
-    filterSel: sel.TAB2_ZONES.territoriosCodeFilter,
-    zoneCode: code,
-    expectedName: name,
-    codeInputSel: sel.TAB2_ZONES.dialogZonaInput,
-    nameInputSel: sel.TAB2_ZONES.dialogZonaNombre,
-  });
+    await selectZoneFromTerritoriosDialog(page, {
+      lupaSel: sel.TAB2_ZONES.dialogZonaLupa,
+      dialogSel: sel.TAB2_ZONES.territoriosDialog,
+      tableSel: sel.TAB2_ZONES.territoriosTable,
+      filterSel: sel.TAB2_ZONES.territoriosCodeFilter,
+      zoneCode: code,
+      expectedName: name,
+      codeInputSel: sel.TAB2_ZONES.dialogZonaInput,
+      nameInputSel: sel.TAB2_ZONES.dialogZonaNombre,
+    });
 
-  await setInputText(page, sel.TAB2_ZONES.dialogFechaInput, openDateDisplay);
-  await selectPrimeOneMenu(
-    page,
-    sel.TAB2_ZONES.dialogEstadoContainer,
-    sel.TAB2_ZONES.dialogEstadoSelect,
-    sel.STATE_VALUES.ABIERTO,
-    'Abierto'
-  );
-  await page.click(sel.TAB2_ZONES.dialogSaveButton);
-  await waitAjaxIdle(page);
+    await setPrimeCalendarDate(page, sel.TAB2_ZONES.dialogFechaInput, openDateDisplay);
+    await selectPrimeOneMenu(
+      page,
+      sel.TAB2_ZONES.dialogEstadoContainer,
+      sel.TAB2_ZONES.dialogEstadoSelect,
+      sel.STATE_VALUES.ABIERTO,
+      'Abierto'
+    );
+    await page.click(sel.TAB2_ZONES.dialogSaveButton);
+    await waitMs(800);
+    await waitAjaxIdle(page, 20000);
+    await waitMs(800);
+    await waitAjaxIdle(page, 15000);
 
-  const msgs = await readPrimeMessages(page);
-  const errMsg = msgs.find((m) => m.isError);
-  if (errMsg) {
-    throw new Error(`Error creando período de zona ${name} (${openDateDisplay}): ${errMsg.text}`);
+    const msgs = await readPrimeMessages(page);
+    if (msgs.length > 0) {
+      logger.info('Mensajes tras guardar período de zona', {
+        zoneCode: code,
+        zoneName: name,
+        openDateDisplay,
+        messages: msgs.map((m) => m.text),
+      });
+    }
+    const errMsg = msgs.find((m) => m.isError || m.isWarn);
+    if (errMsg) {
+      throw new Error(`Error creando período de zona ${name} (${openDateDisplay}): ${errMsg.text}`);
+    }
+  } finally {
+    await closeDialogIfOpen(page, sel.TAB2_ZONES.dialog);
   }
 
   const verify = await readZonePeriodsRows(page, {

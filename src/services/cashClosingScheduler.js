@@ -48,7 +48,7 @@ async function runTickOnce({
   }
 
   const retryCooldownMs = Number(
-    options.retryCooldownMs ?? cfg.retryCooldownMs ?? 15 * 60 * 1000
+    options.retryCooldownMs ?? cfg.retryCooldownMs ?? 3 * 60 * 1000
   );
   if (typeof stateRepo.listCashClosingExecutions === 'function' && retryCooldownMs > 0) {
     const recent = stateRepo.listCashClosingExecutions({ date: todayIso, limit: 1 });

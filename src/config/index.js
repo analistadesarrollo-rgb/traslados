@@ -181,7 +181,7 @@ const config = {
     schedulerEnabled: boolEnv('CASH_CLOSING_SCHEDULER_ENABLED', true),
     schedulerTime: process.env.CASH_CLOSING_SCHEDULER_TIME || '06:30',
     schedulerPollMs: intEnv('CASH_CLOSING_SCHEDULER_POLL_MS', 60 * 1000),
-    retryCooldownMs: intEnv('CASH_CLOSING_RETRY_COOLDOWN_MS', 15 * 60 * 1000),
+    retryCooldownMs: intEnv('CASH_CLOSING_RETRY_COOLDOWN_MS', 3 * 60 * 1000),
     timeoutMs: intEnv('CASH_CLOSING_TIMEOUT_MS', 45000),
     screenshotsDir: path.resolve(
       root,

@@ -347,11 +347,32 @@ async function loginAndOpenModule(page, credentials, timeoutMs) {
   await dismissWarningDialog(page);
 }
 
-async function switchTab(page, tabSel) {
-  await page.waitForSelector(tabSel, { visible: true, timeout: 15000 });
-  await page.click(tabSel);
-  await waitAjaxIdle(page);
-  await dismissWarningDialog(page);
+async function switchTab(page, tabSel, expectedVisibleSelector = null) {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    await dismissWarningDialog(page);
+    await page.waitForSelector(tabSel, { visible: true, timeout: 15000 });
+    await page.click(tabSel);
+    await waitMs(1000);
+    await waitAjaxIdle(page, 25000);
+    await dismissWarningDialog(page);
+
+    if (!expectedVisibleSelector) return;
+
+    const visibleNow = await page
+      .waitForSelector(expectedVisibleSelector, { visible: true, timeout: 10000 })
+      .then(() => true)
+      .catch(() => false);
+    if (visibleNow) return;
+
+    logger.warn('Pestaña aún no muestra el contenido esperado; reintentando cambio de pestaña', {
+      tabSel,
+      expectedVisibleSelector,
+      attempt,
+    });
+    await waitMs(1200);
+  }
+
+  await page.waitForSelector(expectedVisibleSelector, { visible: true, timeout: 15000 });
 }
 
 async function readDailyPeriodsRows(page, { fechaIni = '', estado = sel.STATE_VALUES.ALL } = {}) {
@@ -439,7 +460,9 @@ async function closeMovementForZone(page, { code, name }, closeDateDisplay) {
   }
 
   await page.click(sel.TAB1.procesarButton);
+  await waitMs(1500);
   await waitAjaxIdle(page, 60000);
+  await dismissWarningDialog(page);
 
   const msgs = await readPrimeMessages(page);
   const errMsg = msgs.find((m) => m.isError);
@@ -760,7 +783,7 @@ async function executeCashClosingFlow({
     await loginAndOpenModule(page, credentials, timeoutMs);
 
     // Inspección previa en pestaña 2 para evitar repetir cierres de zonas ya cerradas
-    await switchTab(page, sel.TABS.cajasDiariasPorZonas);
+    await switchTab(page, sel.TABS.cajasDiariasPorZonas, sel.TAB2_DAILY.filterFechaIni);
     const preZoneRows = await readZonePeriodsRows(page, {
       fecha: closeDateDisplay,
       estado: sel.STATE_VALUES.CERRADO,
@@ -774,7 +797,7 @@ async function executeCashClosingFlow({
 
     // 1. Parte 1: Cierre de movimientos del día anterior (Tab 1)
     if (!multiredAlreadyClosed || !serviredAlreadyClosed) {
-      await switchTab(page, sel.TABS.cajasDiarias);
+      await switchTab(page, sel.TABS.cajasDiarias, sel.TAB1.procesoContainer);
     }
 
     stage = 'CLOSE_MULTIRED';
@@ -794,7 +817,7 @@ async function executeCashClosingFlow({
     }
 
     // 2. Parte 2: Cerrar períodos del día anterior (Tab 2)
-    await switchTab(page, sel.TABS.cajasDiariasPorZonas);
+    await switchTab(page, sel.TABS.cajasDiariasPorZonas, sel.TAB2_DAILY.filterFechaIni);
 
     stage = 'CLOSE_DAILY_PERIOD';
     const dailyClose = await closeDailyPeriodIfOpen(page, closeDateDisplay);

@@ -349,6 +349,16 @@ async function loginAndOpenModule(page, credentials, timeoutMs) {
 
 async function switchTab(page, tabSel, expectedVisibleSelector = null) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
+    if (attempt > 1) {
+      logger.warn('Recargando pantalla de cierre de cajas antes de reintentar cambio de pestaña', {
+        tabSel,
+        attempt,
+      });
+      await page.goto(page.url(), { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+      await waitMs(1500);
+      await waitAjaxIdle(page, 25000);
+    }
+
     await dismissWarningDialog(page);
     await page.waitForSelector(tabSel, { visible: true, timeout: 15000 });
     await page.click(tabSel);
@@ -369,7 +379,7 @@ async function switchTab(page, tabSel, expectedVisibleSelector = null) {
       expectedVisibleSelector,
       attempt,
     });
-    await waitMs(1200);
+    await waitMs(1000);
   }
 
   await page.waitForSelector(expectedVisibleSelector, { visible: true, timeout: 15000 });
@@ -817,9 +827,8 @@ async function executeCashClosingFlow({
     }
 
     // 2. Parte 2: Cerrar períodos del día anterior (Tab 2)
-    await switchTab(page, sel.TABS.cajasDiariasPorZonas, sel.TAB2_DAILY.filterFechaIni);
-
     stage = 'CLOSE_DAILY_PERIOD';
+    await switchTab(page, sel.TABS.cajasDiariasPorZonas, sel.TAB2_DAILY.filterFechaIni);
     const dailyClose = await closeDailyPeriodIfOpen(page, closeDateDisplay);
     result.closeDailyPeriodStatus = dailyClose.status;
 

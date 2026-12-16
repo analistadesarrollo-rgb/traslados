@@ -129,6 +129,62 @@ async function setInputText(page, inputSel, value) {
   await waitMs(250);
 }
 
+async function waitOverlaysGone(page, timeoutMs = 8000) {
+  await page
+    .waitForFunction(
+      () => {
+        const overlays = Array.from(document.querySelectorAll('.ui-widget-overlay'));
+        return !overlays.some((el) => {
+          const r = el.getBoundingClientRect();
+          const st = window.getComputedStyle(el);
+          return r.width > 0 && r.height > 0 && st.display !== 'none' && st.visibility !== 'hidden';
+        });
+      },
+      { timeout: timeoutMs }
+    )
+    .catch(() => {});
+}
+
+async function openDialogByButton(page, buttonSel, expectedInsideSel) {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    await waitOverlaysGone(page, 8000);
+    await page.waitForSelector(buttonSel, { visible: true, timeout: 15000 });
+    await page.evaluate((s) => {
+      const el = document.querySelector(s);
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'center', behavior: 'instant' });
+      }
+    }, buttonSel);
+    await waitMs(250);
+
+    if (attempt === 1) {
+      await page.click(buttonSel).catch(() => {});
+    } else {
+      await page.evaluate((s) => {
+        const el = document.querySelector(s);
+        if (el) el.click();
+      }, buttonSel);
+    }
+
+    await waitMs(800);
+    await waitAjaxIdle(page, 15000);
+
+    const visibleNow = await page
+      .waitForSelector(expectedInsideSel, { visible: true, timeout: 6000 })
+      .then(() => true)
+      .catch(() => false);
+    if (visibleNow) return;
+
+    logger.warn('Diálogo aún no visible tras pulsar botón; reintentando', {
+      buttonSel,
+      expectedInsideSel,
+      attempt,
+    });
+    await waitMs(600);
+  }
+  await page.waitForSelector(expectedInsideSel, { visible: true, timeout: 15000 });
+}
+
 async function setFilterInputAndSearch(page, filterSel, value) {
   await page.waitForSelector(filterSel, { visible: true, timeout: 15000 });
   const currentVal = await page.evaluate((s) => document.querySelector(s)?.value || '', filterSel);
@@ -528,8 +584,11 @@ async function closeDailyPeriodIfOpen(page, closeDateDisplay) {
   if (!target.editButtonId) {
     throw new Error(`El registro diario del ${closeDateDisplay} no tiene botón Editar visible.`);
   }
-  await page.click('#' + target.editButtonId.replace(/:/g, '\\:'));
-  await waitAjaxIdle(page);
+  await openDialogByButton(
+    page,
+    '#' + target.editButtonId.replace(/:/g, '\\:'),
+    sel.TAB2_DAILY.dialogEstadoContainer
+  );
 
   await selectPrimeOneMenu(
     page,
@@ -590,8 +649,11 @@ async function closeZonePeriodIfOpen(page, { code, name }, closeDateDisplay) {
   if (!target.editButtonId) {
     throw new Error(`La fila de ${name} (${closeDateDisplay}) no tiene botón Editar visible.`);
   }
-  await page.click('#' + target.editButtonId.replace(/:/g, '\\:'));
-  await waitAjaxIdle(page);
+  await openDialogByButton(
+    page,
+    '#' + target.editButtonId.replace(/:/g, '\\:'),
+    sel.TAB2_ZONES.dialogEstadoContainer
+  );
 
   await selectPrimeOneMenu(
     page,
@@ -643,9 +705,7 @@ async function openDailyPeriodIfNeeded(page, openDateDisplay) {
     );
   }
 
-  await page.waitForSelector(sel.TAB2_DAILY.addButton, { visible: true, timeout: 15000 });
-  await page.click(sel.TAB2_DAILY.addButton);
-  await waitAjaxIdle(page);
+  await openDialogByButton(page, sel.TAB2_DAILY.addButton, sel.TAB2_DAILY.dialogFechaIni);
 
   await setInputText(page, sel.TAB2_DAILY.dialogFechaIni, openDateDisplay);
   await setInputText(page, sel.TAB2_DAILY.dialogFechaFin, openDateDisplay);
@@ -703,9 +763,7 @@ async function openZonePeriodIfNeeded(page, { code, name }, openDateDisplay) {
     );
   }
 
-  await page.waitForSelector(sel.TAB2_ZONES.addButton, { visible: true, timeout: 15000 });
-  await page.click(sel.TAB2_ZONES.addButton);
-  await waitAjaxIdle(page);
+  await openDialogByButton(page, sel.TAB2_ZONES.addButton, sel.TAB2_ZONES.dialogZonaLupa);
 
   await selectZoneFromTerritoriosDialog(page, {
     lupaSel: sel.TAB2_ZONES.dialogZonaLupa,

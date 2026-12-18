@@ -201,6 +201,10 @@ const config = {
       'auxiliarcartera@grupomultired.com.co',
       'asistentecontabilidad2@gruposervired.com.co',
       'auxopcontableyumbo@gmail.com',
+      'auxiliarcartera@gruposervired.com.co',
+      'auxiliarcontable1@gruposervired.com.co',
+      'auxiliarauditoria@gruposervired.com.co',
+      'auditoria@gruposervired.com.co',
     ]),
     whatsappNotifyPhones: strList('CASH_CLOSING_WHATSAPP_TO', [
       '573174420518',

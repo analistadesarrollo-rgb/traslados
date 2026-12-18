@@ -23,7 +23,11 @@ var DEFAULT_RECIPIENTS = [
   'tesoreria@gruposervired.com.co',
   'auxiliarcartera@grupomultired.com.co',
   'asistentecontabilidad2@gruposervired.com.co',
-  'auxopcontableyumbo@gmail.com'
+  'auxopcontableyumbo@gmail.com',
+  'auxiliarcartera@gruposervired.com.co',
+  'auxiliarcontable1@gruposervired.com.co',
+  'auxiliarauditoria@gruposervired.com.co',
+  'auditoria@gruposervired.com.co'
 ];
 
 function jsonResponse(obj) {

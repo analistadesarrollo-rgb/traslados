@@ -19,6 +19,7 @@ const {
 } = require('../src/services/passwordResetValidation');
 const passwordResetService = require('../src/services/passwordResetService');
 const { createWorkerApp } = require('../src/superflex/workerServer');
+const { isSessionExpiredResponse } = require('../src/superflex/passwordReset');
 
 function dispatch(expressApp, method, url, { headers = {}, body = null } = {}) {
   return new Promise((resolve, reject) => {
@@ -373,4 +374,14 @@ test('passwordResetService soporta etiqueta dual Monitoreo - SERVIRED - MULTIRED
   });
   await r4.completionPromise;
   assert.deepEqual(calls4, ['SERVIRED']);
+});
+
+test('isSessionExpiredResponse detecta HTTP 401/403 y mensajes de sesión expirada (incluyendo mojibake)', () => {
+  assert.equal(isSessionExpiredResponse(401, ''), true);
+  assert.equal(isSessionExpiredResponse(403, ''), true);
+  assert.equal(isSessionExpiredResponse(200, 'La sesión ha expirado, vuelva a iniciar sesión'), true);
+  assert.equal(isSessionExpiredResponse(400, 'La sesiÃ³n ha expirado, vuelva a iniciar sesiÃ³n'), true);
+  assert.equal(isSessionExpiredResponse(200, 'No se encuentra información.'), false);
+  assert.equal(isSessionExpiredResponse(404, 'No se encuentra información.'), false);
+  assert.equal(isSessionExpiredResponse(200, ''), false);
 });

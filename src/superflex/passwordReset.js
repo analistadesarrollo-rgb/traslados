@@ -14,6 +14,15 @@ function resetSecuritySessionState() {
   lastSecuritySessionActive = false;
 }
 
+function isSessionExpiredResponse(status, apiMessage) {
+  if (status === 401 || status === 403) return true;
+  const msg = String(apiMessage || '');
+  if (!msg) return false;
+  return /sesi(?:o|ó|Ã³|\uFFFD)n.*expir|vuelva\s+a\s+iniciar\s+sesi|token.*expir|unauthorized|no\s+autorizado/i.test(
+    msg
+  );
+}
+
 if (typeof browser.onBrowserReset === 'function') {
   browser.onBrowserReset(resetSecuritySessionState);
 }
@@ -250,34 +259,54 @@ async function ensureSecurityLoggedIn(page, opts = {}) {
   const user = opts.user || config.superflex.worker.user;
   const password = opts.password || config.superflex.worker.password;
   const timeoutMs = opts.timeoutMs || config.superflex.worker.timeoutMs || 30000;
+  const forceRelogin = Boolean(opts.forceRelogin);
 
-  const currentUrl = page.url() || '';
-  const sameOrigin =
-    currentUrl &&
-    currentUrl !== 'about:blank' &&
-    getOrigin(url) &&
-    getOrigin(currentUrl) === getOrigin(url);
+  if (forceRelogin) {
+    resetSecuritySessionState();
+    await page
+      .evaluate(() => {
+        try {
+          localStorage.clear();
+          sessionStorage.clear();
+        } catch (_) {
+          // ignorar restricciones de storage
+        }
+      })
+      .catch(() => {});
+  } else {
+    const currentUrl = page.url() || '';
+    const sameOrigin =
+      currentUrl &&
+      currentUrl !== 'about:blank' &&
+      getOrigin(url) &&
+      getOrigin(currentUrl) === getOrigin(url);
 
-  if (sameOrigin && (await isSecuritySessionActive(page))) {
-    logger.info('Reutilizando sesión activa de SuperFlex Security', { user, url: currentUrl });
-    lastSecuritySessionActive = true;
-    return { ok: true, reused: true };
+    if (sameOrigin && (await isSecuritySessionActive(page))) {
+      logger.info('Reutilizando sesión activa de SuperFlex Security', { user, url: currentUrl });
+      lastSecuritySessionActive = true;
+      return { ok: true, reused: true };
+    }
   }
 
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
   await browser.settle(page, 6000);
   await browser.waitMs(1200);
 
-  if (await isSecuritySessionActive(page)) {
+  if (!forceRelogin && (await isSecuritySessionActive(page))) {
     logger.info('Sesión persistente de SuperFlex Security activa tras navegar', { user });
     lastSecuritySessionActive = true;
     return { ok: true, reused: true };
   }
 
   if (await isSecurityLoginPage(page)) {
-    logger.info('Iniciando sesión en SuperFlex Security', { user });
+    logger.info('Iniciando sesión en SuperFlex Security', { user, forceRelogin });
     const loginRes = await performSecurityLogin(page, { user, password, timeoutMs });
     return { ...loginRes, reused: false };
+  }
+
+  if (forceRelogin && (await isSecuritySessionActive(page))) {
+    lastSecuritySessionActive = true;
+    return { ok: true, reused: true };
   }
 
   lastSecuritySessionActive = false;
@@ -539,15 +568,17 @@ async function searchUserByDocument(page, cleanDoc) {
 
   let identApiResponded = false;
   let identApiCount = null;
+  let identApiStatus = null;
   let identApiError = null;
   const onIdentResponse = async (res) => {
     try {
       const u = res.url();
       if (!u.includes('/usuario/usuario-por-ident')) return;
       identApiResponded = true;
+      identApiStatus = res.status();
       const data = await res.json().catch(() => null);
-      if (res.status() >= 400) {
-        identApiError = (data && data.mensaje) || `HTTP ${res.status()}`;
+      if (identApiStatus >= 400) {
+        identApiError = (data && data.mensaje) || `HTTP ${identApiStatus}`;
         identApiCount = 0;
       } else if (data && Array.isArray(data.listado)) {
         identApiCount = data.listado.length;
@@ -585,6 +616,31 @@ async function searchUserByDocument(page, cleanDoc) {
     await browser.waitMs(600);
   } finally {
     page.off('response', onIdentResponse);
+  }
+
+  const domExpiredText = await page
+    .evaluate(() => {
+      const texts = [];
+      for (const el of document.querySelectorAll('.p-toast-detail, .p-toast-summary, .p-toast-message')) {
+        if (el && el.innerText) texts.push(el.innerText);
+      }
+      if (document.body && document.body.innerText) {
+        texts.push(document.body.innerText);
+      }
+      return texts.join(' ');
+    })
+    .catch(() => '');
+
+  const sessionExpired =
+    isSessionExpiredResponse(identApiStatus, identApiError) ||
+    (await isSecurityLoginPage(page)) ||
+    /sesi(?:o|ó|Ã³|\uFFFD)n\s+ha\s+expirado|vuelva\s+a\s+iniciar\s+sesi/i.test(domExpiredText);
+
+  if (sessionExpired) {
+    resetSecuritySessionState();
+    throw new errors.SuperFlexSessionExpiredError(
+      identApiError || 'La sesión de SuperFlex Security ha expirado.'
+    );
   }
 
   if (identApiResponded && identApiCount === 0 && identApiError) {
@@ -996,36 +1052,40 @@ async function executePasswordReset({ document, requestId = null, deps = {} }) {
       throw new errors.SuperFlexLoginFailedError(loginRes.error);
     }
 
-    // 2) Navegar a Usuarios y Roles -> Administración de usuarios
-    try {
-      await navigateToUsersAdmin(page);
-    } catch (navErr) {
-      if (await isSecurityLoginPage(page)) {
-        logger.warn('Sesión expirada en SuperFlex Security; reintentando login', {
-          requestId,
-          company,
-        });
-        const retry = await ensureSecurityLoggedIn(page, {
-          url: securityUrl,
-          user: workerCfg.user,
-          password: workerCfg.password,
-          timeoutMs: workerCfg.timeoutMs,
-        });
-        if (!retry.ok) {
-          throw new errors.SuperFlexSessionExpiredError(retry.error);
-        }
+    // 2–4) Navegar, seleccionar empresa y buscar usuario (reintento automático si sesión expiró)
+    const cleanDoc = String(document).trim();
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
         await navigateToUsersAdmin(page);
-      } else {
-        throw navErr;
+        await selectCompanyInUsersList(page, companyFullName);
+        await searchUserByDocument(page, cleanDoc);
+        break;
+      } catch (stepErr) {
+        const expired =
+          stepErr instanceof errors.SuperFlexSessionExpiredError ||
+          (await isSecurityLoginPage(page));
+        if (attempt === 1 && expired) {
+          logger.warn('Sesión expirada en SuperFlex Security; forzando nuevo login y reintentando', {
+            requestId,
+            company,
+            document: cleanDoc,
+            reason: stepErr.message,
+          });
+          const retry = await ensureSecurityLoggedIn(page, {
+            url: securityUrl,
+            user: workerCfg.user,
+            password: workerCfg.password,
+            timeoutMs: workerCfg.timeoutMs,
+            forceRelogin: true,
+          });
+          if (!retry.ok) {
+            throw new errors.SuperFlexSessionExpiredError(retry.error);
+          }
+          continue;
+        }
+        throw stepErr;
       }
     }
-
-    // 3) Seleccionar Empresa
-    await selectCompanyInUsersList(page, companyFullName);
-
-    // 4) Buscar usuario por número de identificación + ENTER
-    const cleanDoc = String(document).trim();
-    await searchUserByDocument(page, cleanDoc);
 
     // 5) Verificar coincidencia exacta, marcar check y pulsar Editar
     await selectAndEditUser(page, cleanDoc);
@@ -1056,6 +1116,9 @@ async function executePasswordReset({ document, requestId = null, deps = {} }) {
       await brw.captureEvidence(page, `pwd_${err.code || 'error'}`).catch(() => null);
     }
     if (err instanceof errors.SuperFlexError) {
+      if (err.code === 'SESSION_EXPIRED') {
+        resetSecuritySessionState();
+      }
       logger.warn('Error controlado en restablecimiento de contraseña', {
         requestId,
         company,
@@ -1115,6 +1178,7 @@ module.exports = {
   ensureSecurityLoggedIn,
   isSecurityLoginPage,
   isSecuritySessionActive,
+  isSessionExpiredResponse,
   resetSecuritySessionState,
   executePasswordReset,
 };

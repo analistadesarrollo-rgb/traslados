@@ -17,6 +17,7 @@ const paperInventoryMonitor = require('./services/paperInventoryMonitor');
 const raffleScheduler = require('./services/raffleScheduler');
 const cashClosingScheduler = require('./services/cashClosingScheduler');
 const cashClosingService = require('./services/cashClosingService');
+const carteraScheduler = require('./services/carteraScheduler');
 const superflexMutex = require('./services/superflexMutex');
 const automationBrowser = require('./automation/browser');
 
@@ -166,6 +167,7 @@ async function main() {
     }
     raffleScheduler.start();
     cashClosingScheduler.start();
+    carteraScheduler.start();
   }
 
   logger.info('Transfer Bot arrancado correctamente');
@@ -187,6 +189,7 @@ async function main() {
       paperInventoryMonitor.stop();
       raffleScheduler.stop();
       cashClosingScheduler.stop();
+      carteraScheduler.stop();
       if (worker) await worker.stop(10000);
       await superflexMutex.waitForIdle(10000);
 

@@ -404,7 +404,10 @@ async function changePosResource(company, payload) {
  * Solicita al contenedor de la empresa correspondiente bloquear (active=false)
  * o desbloquear (active=true) un usuario en SuperFlex Security.
  */
-async function setUserActiveStatus(company, { document, active, requestId = null, messageId = null }) {
+async function setUserActiveStatus(
+  company,
+  { document, active, adoptIfAlreadyInactive = false, requestId = null, messageId = null }
+) {
   const key = String(company || '').toUpperCase();
   const baseUrl = getWorkerUrl(key);
   if (!baseUrl) {
@@ -420,7 +423,13 @@ async function setUserActiveStatus(company, { document, active, requestId = null
     const res = await fetch(`${baseUrl}/user-status`, {
       method: 'POST',
       headers: buildHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ document, active: Boolean(active), requestId, messageId }),
+      body: JSON.stringify({
+        document,
+        active: Boolean(active),
+        adoptIfAlreadyInactive: Boolean(adoptIfAlreadyInactive),
+        requestId,
+        messageId,
+      }),
       signal: AbortSignal.timeout(config.superflex.requestTimeoutMs),
     });
 

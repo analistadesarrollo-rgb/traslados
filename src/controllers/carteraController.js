@@ -1,11 +1,51 @@
 'use strict';
 
+const config = require('../config');
 const repo = require('../database/repository');
+const logger = require('../logger').child('carteraController');
 const carteraService = require('../services/carteraService');
+const carteraSyncService = require('../services/carteraSyncService');
 
 /**
- * Controlador REST del módulo CARTERA (roles: cartera y admin).
+ * Controlador REST del módulo CARTERA (solo rol admin).
+ * La gestión principal es automática desde Oracle BusinessNET (ESTADO = 'B').
  */
+
+function getSettings(req, res) {
+  const cfg = (config && config.carteraOracle) || {};
+  const autoSyncEnabled = repo.isCarteraAutoSyncEnabled(cfg.enabled !== false);
+  return res.json({
+    autoSyncEnabled,
+    configured: Boolean(cfg.user && cfg.password),
+    oracleHost: cfg.host || '',
+    oracleSid: cfg.sid || '',
+    loginRegistro: cfg.loginRegistro || 'CP31539438',
+    pollIntervalMs: Number(cfg.pollIntervalMs || 300000),
+    maxActionsPerRun: Number(cfg.maxActionsPerRun || 15),
+    lastSync: carteraSyncService.getLastSyncStatus(),
+    activeBlocksCount: repo.listActiveCarteraBlocks({ limit: 5000 }).length,
+  });
+}
+
+function updateSettings(req, res) {
+  const body = req.body || {};
+  if (typeof body.autoSyncEnabled !== 'boolean') {
+    return res.status(400).json({ error: 'autoSyncEnabled debe ser booleano.' });
+  }
+  const actor = req.auth ? req.auth.username : 'admin';
+  repo.setAppSetting('cartera_auto_sync_enabled', body.autoSyncEnabled ? '1' : '0', actor);
+  logger.info('Estado de sincronización automática CARTERA actualizado', {
+    autoSyncEnabled: body.autoSyncEnabled,
+    actor,
+  });
+  return res.json({ ok: true, autoSyncEnabled: body.autoSyncEnabled });
+}
+
+async function triggerSync(req, res) {
+  const actor = req.auth ? req.auth.username : 'admin';
+  const result = await carteraSyncService.syncFromOracle({ triggeredBy: actor });
+  return res.status(result.ok || result.skipped ? 200 : 502).json(result);
+}
 
 function listActiveBlocks(req, res) {
   const document = req.query.document ? String(req.query.document).trim() : '';
@@ -32,7 +72,7 @@ function listHistory(req, res) {
 
 async function blockUser(req, res) {
   const body = req.body || {};
-  const actor = req.auth ? req.auth.username : 'cartera';
+  const actor = req.auth ? req.auth.username : 'admin';
   const result = await carteraService.blockUser({
     document: body.document,
     company: body.company,
@@ -55,7 +95,7 @@ async function blockUser(req, res) {
 
 async function unblockUser(req, res) {
   const id = Number(req.params.id);
-  const actor = req.auth ? req.auth.username : 'cartera';
+  const actor = req.auth ? req.auth.username : 'admin';
   const result = await carteraService.unblockUser({
     blockId: id,
     actor,
@@ -75,6 +115,9 @@ async function unblockUser(req, res) {
 }
 
 module.exports = {
+  getSettings,
+  updateSettings,
+  triggerSync,
   listActiveBlocks,
   listHistory,
   blockUser,

@@ -34,6 +34,7 @@ async function blockUser({
   document,
   company,
   actor = 'cartera',
+  adoptIfAlreadyInactive = false,
   client = superflexClient,
   stateRepo = repo,
 } = {}) {
@@ -109,6 +110,7 @@ async function blockUser({
           sfRes = await client.setUserActiveStatus(cleanCompany, {
             document: cleanDoc,
             active: false,
+            adoptIfAlreadyInactive: Boolean(adoptIfAlreadyInactive),
           });
         } catch (err) {
           sfRes = {

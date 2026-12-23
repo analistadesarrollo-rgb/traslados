@@ -17,9 +17,7 @@ function esc(value) {
 }
 
 function navLinks(active, auth) {
-  const role = auth && auth.role;
-  const isAdmin = role === 'admin';
-  const isCartera = role === 'cartera';
+  const isAdmin = auth && auth.role === 'admin';
   const links = [];
   if (isAdmin) {
     links.push(['/', 'dash', 'Dashboard']);
@@ -29,14 +27,10 @@ function navLinks(active, auth) {
     links.push(['/superflex', 'superflex', 'SuperFlex / Papelería']);
     links.push(['/rifas-loterias', 'rifas', 'Loterías Rifas y Tómbolas']);
     links.push(['/cierre-cajas', 'cashclosing', 'Cierre y Apertura de Cajas']);
-    links.push(['/cartera', 'cartera', 'Cartera']);
-  } else if (isCartera) {
-    links.push(['/cartera', 'cartera', 'Cartera']);
+    links.push(['/cartera', 'cartera', 'Cartera (Oracle BNET)']);
   }
-  if (!isCartera) {
-    links.push(['/schedules/new', 'schednew', 'Programar traslado']);
-    links.push(['/schedules', 'sched', isAdmin ? 'Programaciones' : 'Mis programaciones']);
-  }
+  links.push(['/schedules/new', 'schednew', 'Programar traslado']);
+  links.push(['/schedules', 'sched', isAdmin ? 'Programaciones' : 'Mis programaciones']);
   return links
     .map(
       ([href, key, label]) =>
@@ -46,12 +40,9 @@ function navLinks(active, auth) {
 }
 
 function layout(title, body, active, auth) {
-  const role = auth && auth.role;
-  const brandHref = role === 'admin' ? '/' : role === 'cartera' ? '/cartera' : '/schedules';
-  const roleLabel =
-    role === 'admin' ? 'Administrador' : role === 'cartera' ? 'Cartera' : 'Programador';
+  const brandHref = auth && auth.role === 'admin' ? '/' : '/schedules';
   const userBadge = auth
-    ? `<div class="nav-user"><span>${esc(auth.username)} · ${roleLabel}</span><a href="/logout" style="color:#ef4444">Cerrar sesión</a></div>`
+    ? `<div class="nav-user"><span>${esc(auth.username)} · ${auth.role === 'admin' ? 'Administrador' : 'Programador'}</span><a href="/logout" style="color:#ef4444">Cerrar sesión</a></div>`
     : '';
   return `<!DOCTYPE html>
 <html lang="es">
@@ -492,7 +483,7 @@ function renderNumbers(auth) {
 function renderUsers(auth) {
   const body = `
   <h1>Usuarios</h1>
-  <p class="muted">El administrador principal (${esc(config.admin.user)}) se define en el archivo .env y no se puede deshabilitar desde aquí. Los usuarios creados aquí pueden tener rol Programador, Cartera o Administrador.</p>
+  <p class="muted">El administrador principal (${esc(config.admin.user)}) se define en el archivo .env y no se puede deshabilitar desde aquí. Los usuarios creados aquí pueden programar traslados.</p>
   <div class="section">
     <h2>Crear usuario</h2>
     <div id="u-msg" class="msg"></div>
@@ -502,7 +493,6 @@ function renderUsers(auth) {
       <div><label>Rol</label>
         <select id="u-role">
           <option value="scheduler">Usuario programador</option>
-          <option value="cartera">Usuario de Cartera</option>
           <option value="admin">Administrador</option>
         </select>
       </div>
@@ -523,7 +513,6 @@ function renderUsers(auth) {
       <div><label>Rol</label>
         <select id="ue-role">
           <option value="scheduler">Usuario programador</option>
-          <option value="cartera">Usuario de Cartera</option>
           <option value="admin">Administrador</option>
         </select>
       </div>
@@ -546,7 +535,6 @@ function renderUsers(auth) {
   }
   function roleBadge(r){
     if(r==='admin') return '<span class="badge-o">admin</span>';
-    if(r==='cartera') return '<span class="badge-p">cartera</span>';
     return '<span class="badge-s">'+esc(r)+'</span>';
   }
   async function loadUsers(){
@@ -1701,46 +1689,37 @@ function renderCashClosing(auth) {
 
 function renderCartera(auth) {
   const body = `
-  <h1>CARTERA — Bloqueo y Desbloqueo de Usuarios</h1>
-  <p class="muted">Administra el bloqueo y desbloqueo de usuarios de SuperFlex Security para SERVIRED y MULTIRED. El listado muestra únicamente los bloqueos activos registrados por el área de CARTERA.</p>
+  <h1>CARTERA — Sincronización Automática Oracle BNET → SuperFlex</h1>
+  <p class="muted">Consulta automáticamente en Oracle BusinessNET los usuarios en estado <strong>B</strong> (registrados por <code>CP31539438</code>) y los bloquea en SuperFlex Security (<code>39627</code> = MULTIRED, <code>39628</code> = SERVIRED). Si un usuario deja de estar en estado <strong>B</strong>, se desbloquea automáticamente.</p>
 
   <div class="section">
-    <h2>Bloquear usuario</h2>
+    <h2>Estado de sincronización automática</h2>
     <div id="ct-msg" class="msg"></div>
-    <div class="form-grid">
-      <div>
-        <label>Número de identificación</label>
-        <input id="ct-doc" inputmode="numeric" placeholder="Ej: 1112470841" autocomplete="off">
-      </div>
-      <div>
-        <label>Empresa</label>
-        <select id="ct-company">
-          <option value="SERVIRED">SERVIRED</option>
-          <option value="MULTIRED">MULTIRED</option>
-        </select>
-      </div>
-      <div>
-        <button id="ct-block-btn" class="btn danger" onclick="blockCarteraUser()">BLOQUEAR USUARIO</button>
-      </div>
+    <div class="row-actions" style="align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:12px;">
+      <span id="ct-conn-badge" class="status warn">Consultando...</span>
+      <span id="ct-auto-badge" class="status warn">Consultando...</span>
+      <button id="ct-toggle-btn" class="btn secondary" onclick="toggleAutoSync()">Cambiar estado</button>
+      <button id="ct-sync-btn" class="btn" onclick="triggerManualSync()">Sincronizar ahora con Oracle</button>
     </div>
-    <p id="ct-busy" class="muted" style="display:none;margin-top:10px;">⏳ Procesando solicitud en SuperFlex Security, por favor espera...</p>
+    <div id="ct-last-sync" class="muted">Cargando último estado...</div>
+    <p id="ct-busy" class="muted" style="display:none;margin-top:10px;">⏳ Sincronizando con Oracle BNET y SuperFlex Security, por favor espera...</p>
   </div>
 
   <div class="section">
-    <h2>Usuarios bloqueados por CARTERA</h2>
+    <h2>Usuarios bloqueados actualmente por CARTERA (<span id="ct-active-count">0</span>)</h2>
     <div class="filters">
       <input id="f-ct-doc" placeholder="Filtrar por identificación">
       <select id="f-ct-company">
         <option value="">Todas las empresas</option>
-        <option value="SERVIRED">SERVIRED</option>
-        <option value="MULTIRED">MULTIRED</option>
+        <option value="SERVIRED">SERVIRED (39628)</option>
+        <option value="MULTIRED">MULTIRED (39627)</option>
       </select>
       <button class="btn secondary" onclick="loadBlocks()">Filtrar</button>
       <button class="btn secondary" onclick="clearBlockFilters()">Limpiar</button>
     </div>
     <table id="tbl-ct-blocks"><thead><tr>
-      <th>Identificación</th><th>Nombre</th><th>Empresa</th><th>Fecha y hora bloqueo</th><th>Bloqueado por</th><th>Estado</th><th>Acciones</th>
-    </tr></thead><tbody><tr><td colspan="7" class="muted">cargando...</td></tr></tbody></table>
+      <th>Identificación</th><th>Nombre</th><th>Empresa</th><th>Fecha y hora bloqueo</th><th>Origen</th><th>Estado</th>
+    </tr></thead><tbody><tr><td colspan="6" class="muted">cargando...</td></tr></tbody></table>
   </div>
 
   <div class="section">
@@ -1749,8 +1728,8 @@ function renderCartera(auth) {
       <input id="f-cth-doc" placeholder="Buscar identificación">
       <select id="f-cth-company">
         <option value="">Todas las empresas</option>
-        <option value="SERVIRED">SERVIRED</option>
-        <option value="MULTIRED">MULTIRED</option>
+        <option value="SERVIRED">SERVIRED (39628)</option>
+        <option value="MULTIRED">MULTIRED (39627)</option>
       </select>
       <select id="f-cth-status">
         <option value="">Todos los estados</option>
@@ -1765,6 +1744,7 @@ function renderCartera(auth) {
   </div>
 
   <script>
+  let _ctAutoEnabled = true;
   let _ctInFlight = false;
   function esc(v){ return String(v==null?'':v).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   function showMsg(text, ok){
@@ -1772,14 +1752,75 @@ function renderCartera(auth) {
     el.className = 'msg ' + (ok ? 'ok' : 'err');
     el.textContent = text;
   }
+  function compBadge(c){
+    return c === 'SERVIRED' ? '<span class="badge-s">SERVIRED (39628)</span>' : '<span class="badge-o">MULTIRED (39627)</span>';
+  }
   function setBusy(busy){
     _ctInFlight = busy;
-    document.getElementById('ct-block-btn').disabled = busy;
+    document.getElementById('ct-sync-btn').disabled = busy;
+    document.getElementById('ct-toggle-btn').disabled = busy;
     document.getElementById('ct-busy').style.display = busy ? 'block' : 'none';
-    document.querySelectorAll('#tbl-ct-blocks button[data-unblock-id]').forEach((b) => { b.disabled = busy; });
   }
-  function compBadge(c){
-    return c === 'SERVIRED' ? '<span class="badge-s">SERVIRED</span>' : '<span class="badge-o">MULTIRED</span>';
+  async function loadSettings(){
+    try{
+      const r = await fetch('/api/cartera/settings');
+      if(!r.ok) throw new Error(r.status);
+      const d = await r.json();
+      _ctAutoEnabled = !!d.autoSyncEnabled;
+      document.getElementById('ct-active-count').textContent = d.activeBlocksCount ?? 0;
+      const conn = document.getElementById('ct-conn-badge');
+      conn.className = 'status ' + (d.configured ? 'ok' : 'bad');
+      conn.textContent = d.configured ? ('Oracle configurado (' + d.oracleHost + '/' + d.oracleSid + ')') : 'Faltan credenciales Oracle en .env';
+      const auto = document.getElementById('ct-auto-badge');
+      auto.className = 'status ' + (_ctAutoEnabled ? 'ok' : 'warn');
+      auto.textContent = _ctAutoEnabled ? ('Automático ACTIVO (cada ' + Math.round((d.pollIntervalMs || 300000)/60000) + ' min)') : 'Automático DESACTIVADO';
+      document.getElementById('ct-toggle-btn').textContent = _ctAutoEnabled ? 'Desactivar automático' : 'Activar automático';
+      const ls = d.lastSync || {};
+      const box = document.getElementById('ct-last-sync');
+      if(ls.lastRunAt){
+        box.textContent = 'Última ejecución (' + ls.lastRunAt + ' · ' + (ls.triggeredBy || '-') + '): Oracle=' + (ls.oracleTotal||0) + ' | Bloqueados=' + (ls.blockedCount||0) + ' | Desbloqueados=' + (ls.unblockedCount||0) + ' | Ya bloqueados=' + (ls.alreadyBlockedCount||0) + ' | Diferidos=' + (ls.deferredCount||0) + ' | Fallos=' + (ls.failedCount||0) + (ls.error ? (' | Error: ' + ls.error) : '');
+      } else {
+        box.textContent = 'Aún no se ha ejecutado ninguna sincronización desde el último arranque.';
+      }
+    }catch(e){
+      document.getElementById('ct-last-sync').textContent = 'Error consultando configuración: ' + e.message;
+    }
+  }
+  async function toggleAutoSync(){
+    if(_ctInFlight) return;
+    setBusy(true);
+    try{
+      const r = await fetch('/api/cartera/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ autoSyncEnabled: !_ctAutoEnabled }),
+      });
+      const d = await r.json().catch(()=>({}));
+      if(r.ok){
+        showMsg(d.autoSyncEnabled ? 'Sincronización automática ACTIVADA.' : 'Sincronización automática DESACTIVADA.', true);
+      } else {
+        showMsg(d.error || 'No se pudo actualizar el estado.', false);
+      }
+      await loadSettings();
+    }finally{ setBusy(false); }
+  }
+  async function triggerManualSync(){
+    if(_ctInFlight) return;
+    setBusy(true);
+    try{
+      const r = await fetch('/api/cartera/sync', { method: 'POST', headers: { 'Content-Type': 'application/json' } });
+      const d = await r.json().catch(()=>({}));
+      if(r.ok && d.ok){
+        showMsg('Sincronización completada: ' + d.blockedCount + ' bloqueados, ' + d.unblockedCount + ' desbloqueados, ' + d.deferredCount + ' diferidos.', true);
+      } else {
+        showMsg(d.error || ('Sincronización omitida: ' + (d.reason || 'sin detalle')), false);
+      }
+      await loadSettings();
+      await loadBlocks();
+      await loadHistory();
+    }catch(e){
+      showMsg('Error de conexión: ' + e.message, false);
+    }finally{ setBusy(false); }
   }
   async function loadBlocks(){
     try{
@@ -1793,7 +1834,7 @@ function renderCartera(auth) {
       const d = await r.json();
       const tb = document.querySelector('#tbl-ct-blocks tbody');
       if(!d.items || d.items.length === 0){
-        tb.innerHTML = '<tr><td colspan="7" class="muted">No hay usuarios bloqueados por CARTERA con esos filtros.</td></tr>';
+        tb.innerHTML = '<tr><td colspan="6" class="muted">No hay usuarios bloqueados por CARTERA con esos filtros.</td></tr>';
         return;
       }
       tb.innerHTML = d.items.map(it => \`<tr>
@@ -1801,12 +1842,11 @@ function renderCartera(auth) {
         <td>\${esc(it.user_full_name || '—')}</td>
         <td>\${compBadge(it.company)}</td>
         <td>\${esc((it.blocked_at || '').replace('T', ' '))}</td>
-        <td>\${esc(it.blocked_by || '—')}</td>
+        <td>\${esc(it.blocked_by || 'oracle-sync')}</td>
         <td><span class="status bad">BLOQUEADO</span></td>
-        <td><button class="btn small" data-unblock-id="\${it.id}" data-doc="\${esc(it.document)}" data-company="\${esc(it.company)}" \${_ctInFlight ? 'disabled' : ''}>DESBLOQUEAR</button></td>
       </tr>\`).join('');
     }catch(e){
-      document.querySelector('#tbl-ct-blocks tbody').innerHTML = '<tr><td colspan="7">Error cargando bloqueos: '+esc(e.message)+'</td></tr>';
+      document.querySelector('#tbl-ct-blocks tbody').innerHTML = '<tr><td colspan="6">Error cargando bloqueos: '+esc(e.message)+'</td></tr>';
     }
   }
   function clearBlockFilters(){
@@ -1843,69 +1883,12 @@ function renderCartera(auth) {
       document.querySelector('#tbl-ct-history tbody').innerHTML = '<tr><td colspan="6">Error cargando historial: '+esc(e.message)+'</td></tr>';
     }
   }
-  async function blockCarteraUser(){
-    if(_ctInFlight) return;
-    const doc = document.getElementById('ct-doc').value.trim();
-    const company = document.getElementById('ct-company').value;
-    if(!/^\\d{5,20}$/.test(doc)){
-      showMsg('Ingrese un número de identificación válido (solo dígitos, 5 a 20 caracteres).', false);
-      return;
-    }
-    if(!confirm('¿Confirmas BLOQUEAR al usuario ' + doc + ' en ' + company + '?')) return;
-    setBusy(true);
-    try{
-      const r = await fetch('/api/cartera/block', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ document: doc, company }),
-      });
-      const d = await r.json().catch(()=>({}));
-      if(r.ok && d.ok){
-        document.getElementById('ct-doc').value = '';
-        showMsg(d.message || 'Usuario bloqueado correctamente en SuperFlex.', true);
-      } else {
-        showMsg(d.error || 'No fue posible bloquear el usuario.', false);
-      }
-      await loadBlocks();
-      await loadHistory();
-    }catch(e){
-      showMsg('Error de conexión: ' + e.message, false);
-    }finally{
-      setBusy(false);
-    }
-  }
-  async function unblockCarteraUser(id, doc, company){
-    if(_ctInFlight) return;
-    if(!confirm('¿Confirmas DESBLOQUEAR al usuario ' + doc + ' en ' + company + '?')) return;
-    setBusy(true);
-    try{
-      const r = await fetch('/api/cartera/blocks/' + id + '/unblock', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      });
-      const d = await r.json().catch(()=>({}));
-      if(r.ok && d.ok){
-        showMsg(d.message || 'Usuario desbloqueado correctamente en SuperFlex.', true);
-      } else {
-        showMsg(d.error || 'No fue posible desbloquear el usuario.', false);
-      }
-      await loadBlocks();
-      await loadHistory();
-    }catch(e){
-      showMsg('Error de conexión: ' + e.message, false);
-    }finally{
-      setBusy(false);
-    }
-  }
-  document.querySelector('#tbl-ct-blocks tbody').addEventListener('click', (ev) => {
-    const btn = ev.target.closest('button[data-unblock-id]');
-    if(!btn || _ctInFlight) return;
-    unblockCarteraUser(btn.getAttribute('data-unblock-id'), btn.getAttribute('data-doc'), btn.getAttribute('data-company'));
-  });
+  loadSettings();
   loadBlocks();
   loadHistory();
+  setInterval(loadSettings, 30000);
   </script>`;
-  return layout('Cartera — Bloqueo y Desbloqueo', body, 'cartera', auth);
+  return layout('Cartera — Oracle BNET', body, 'cartera', auth);
 }
 
 module.exports = {

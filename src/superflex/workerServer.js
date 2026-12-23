@@ -256,6 +256,7 @@ function createWorkerApp(opts = {}) {
     const body = req.body || {};
     const document = String(body.document || '').trim();
     const active = body.active;
+    const adoptIfAlreadyInactive = Boolean(body.adoptIfAlreadyInactive);
     const requestId = body.requestId || null;
 
     if (!/^\d{5,20}$/.test(document) || typeof active !== 'boolean') {
@@ -269,7 +270,7 @@ function createWorkerApp(opts = {}) {
 
     try {
       const result = await executeGuarded('user-status', body, () =>
-        userStatusExecutor({ document, active, requestId })
+        userStatusExecutor({ document, active, adoptIfAlreadyInactive, requestId })
       );
       return res.json(result);
     } catch (err) {

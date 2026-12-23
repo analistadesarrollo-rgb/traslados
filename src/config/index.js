@@ -218,6 +218,21 @@ const config = {
     },
   },
 
+  carteraOracle: {
+    enabled: boolEnv('CARTERA_ORACLE_SYNC_ENABLED', true),
+    host: process.env.CARTERA_ORACLE_HOST || '10.167.27.90',
+    port: intEnv('CARTERA_ORACLE_PORT', 1521),
+    sid: process.env.CARTERA_ORACLE_SID || 'BDMM028',
+    connectString: process.env.CARTERA_ORACLE_CONNECT_STRING || '',
+    user: process.env.CARTERA_ORACLE_USER || '',
+    password: process.env.CARTERA_ORACLE_PASSWORD || '',
+    loginRegistro: process.env.CARTERA_ORACLE_LOGIN_REGISTRO || 'CP31539438',
+    libDir: process.env.ORACLE_CLIENT_LIB_DIR || '/opt/oracle/instantclient_19_23',
+    pollIntervalMs: intEnv('CARTERA_ORACLE_SYNC_INTERVAL_MS', 5 * 60 * 1000),
+    maxActionsPerRun: intEnv('CARTERA_ORACLE_MAX_ACTIONS_PER_RUN', 15),
+    notFoundCooldownMs: intEnv('CARTERA_ORACLE_NOT_FOUND_COOLDOWN_MS', 6 * 60 * 60 * 1000),
+  },
+
   logging: {
     level: process.env.LOG_LEVEL || 'info',
     dir: path.resolve(root, process.env.LOG_DIR || './logs'),

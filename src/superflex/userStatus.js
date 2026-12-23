@@ -171,7 +171,13 @@ async function navigateSearchAndOpenEdit(page, {
  * Cambia el estado "Activo" de un usuario en SuperFlex Security y verifica
  * mediante reconsulta que el cambio quedó realmente persistido.
  */
-async function executeUserStatusChange({ document, active, requestId = null, deps = {} }) {
+async function executeUserStatusChange({
+  document,
+  active,
+  adoptIfAlreadyInactive = false,
+  requestId = null,
+  deps = {},
+}) {
   const workerCfg = deps.workerCfg || config.superflex.worker;
   const securityUrl = deps.securityUrl || config.superflex.securityUrl;
   const tray = deps.trayClient || trayClient;
@@ -236,9 +242,22 @@ async function executeUserStatusChange({ document, active, requestId = null, dep
       );
     }
 
-    // Protección: no apropiarse de bloqueos externos al bloquear
+    // Protección: no apropiarse de bloqueos externos al bloquear manualmente;
+    // en sincronización automática Oracle (adoptIfAlreadyInactive=true), se adopta como sincronizado.
     if (!wantActive && initialState.checked === false) {
       await safeCancelEdit(page);
+      if (adoptIfAlreadyInactive) {
+        return {
+          ok: true,
+          alreadyInactive: true,
+          company,
+          document: cleanDoc,
+          userFullName,
+          active: false,
+          mac,
+          confirmationMessage: 'Usuario ya inactivo en SuperFlex (sincronizado desde Oracle BNET).',
+        };
+      }
       return {
         ok: false,
         company,

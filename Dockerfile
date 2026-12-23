@@ -20,6 +20,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxrandr2 \
     xdg-utils \
     curl \
+    unzip \
+    libaio1 \
+    ca-certificates \
+    && mkdir -p /opt/oracle \
+    && curl -fsSL https://download.oracle.com/otn_software/linux/instantclient/1923000/instantclient-basiclite-linux.x64-19.23.0.0.0dbru.zip -o /tmp/ic.zip \
+    && unzip -q /tmp/ic.zip -d /opt/oracle \
+    && rm -f /tmp/ic.zip \
+    && echo /opt/oracle/instantclient_19_23 > /etc/ld.so.conf.d/oracle-instantclient.conf \
+    && ldconfig \
     && rm -rf /var/lib/apt/lists/*
 
 ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true

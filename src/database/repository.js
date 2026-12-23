@@ -1844,6 +1844,33 @@ function isCashClosingAutoExecutionEnabled(defaultValue = true) {
   return v === '1' || v === 'true';
 }
 
+function isCarteraAutoSyncEnabled(defaultValue = true) {
+  const row = getAppSetting('cartera_auto_sync_enabled');
+  if (!row) return Boolean(defaultValue);
+  const v = String(row.value || '').trim().toLowerCase();
+  return v === '1' || v === 'true';
+}
+
+function findRecentCarteraNotFoundLog(document, company, sinceLocal) {
+  const db = getDb();
+  const cleanDoc = String(document || '').trim();
+  const cleanComp = String(company || '').trim().toUpperCase();
+  if (!cleanDoc || !cleanComp) return null;
+  return (
+    db
+      .prepare(
+        `SELECT * FROM cartera_operation_logs
+          WHERE action = 'BLOCK'
+            AND document = ?
+            AND company = ?
+            AND error_code = 'DOCUMENT_NOT_FOUND'
+            AND created_at >= ?
+          ORDER BY id DESC LIMIT 1`
+      )
+      .get(cleanDoc, cleanComp, String(sinceLocal || '')) || null
+  );
+}
+
 // ---------------------------------------------------------------------
 // CASH CLOSING EXECUTIONS (Cierre y apertura diaria de cajas BusinessNET)
 // ---------------------------------------------------------------------
@@ -2412,6 +2439,8 @@ module.exports = {
   setAppSetting,
   isRaffleAutoExecutionEnabled,
   isCashClosingAutoExecutionEnabled,
+  isCarteraAutoSyncEnabled,
+  findRecentCarteraNotFoundLog,
   // cash_closing_executions
   createCashClosingExecution,
   getCashClosingExecutionById,

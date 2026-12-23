@@ -106,11 +106,14 @@ router.post('/cash-closing/execute', requireAuth, requireRole('admin'), cashClos
 router.post('/cash-closing/executions/:id/resend-email', requireAuth, requireRole('admin'), cashClosingController.resendEmail);
 router.get('/cash-closing/executions/:id/screenshot', requireAuth, requireRole('admin'), cashClosingController.getScreenshot);
 
-// Módulo CARTERA (cartera y admin)
-router.get('/cartera/blocks', requireAuth, requireRole('cartera'), carteraController.listActiveBlocks);
-router.get('/cartera/history', requireAuth, requireRole('cartera'), carteraController.listHistory);
-router.post('/cartera/block', requireAuth, requireRole('cartera'), carteraController.blockUser);
-router.post('/cartera/blocks/:id/unblock', requireAuth, requireRole('cartera'), carteraController.unblockUser);
+// Módulo CARTERA — Sincronización automática Oracle BNET (solo admin)
+router.get('/cartera/settings', requireAuth, requireRole('admin'), carteraController.getSettings);
+router.put('/cartera/settings', requireAuth, requireRole('admin'), carteraController.updateSettings);
+router.post('/cartera/sync', requireAuth, requireRole('admin'), carteraController.triggerSync);
+router.get('/cartera/blocks', requireAuth, requireRole('admin'), carteraController.listActiveBlocks);
+router.get('/cartera/history', requireAuth, requireRole('admin'), carteraController.listHistory);
+router.post('/cartera/block', requireAuth, requireRole('admin'), carteraController.blockUser);
+router.post('/cartera/blocks/:id/unblock', requireAuth, requireRole('admin'), carteraController.unblockUser);
 
 // Programación de traslados (admin y scheduler)
 router.get('/schedules', requireAuth, requireRole('scheduler'), schedulesController.listSchedules);

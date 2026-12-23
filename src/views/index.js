@@ -17,7 +17,9 @@ function esc(value) {
 }
 
 function navLinks(active, auth) {
-  const isAdmin = auth && auth.role === 'admin';
+  const role = auth && auth.role;
+  const isAdmin = role === 'admin';
+  const isCartera = role === 'cartera';
   const links = [];
   if (isAdmin) {
     links.push(['/', 'dash', 'Dashboard']);
@@ -27,9 +29,14 @@ function navLinks(active, auth) {
     links.push(['/superflex', 'superflex', 'SuperFlex / Papelería']);
     links.push(['/rifas-loterias', 'rifas', 'Loterías Rifas y Tómbolas']);
     links.push(['/cierre-cajas', 'cashclosing', 'Cierre y Apertura de Cajas']);
+    links.push(['/cartera', 'cartera', 'Cartera']);
+  } else if (isCartera) {
+    links.push(['/cartera', 'cartera', 'Cartera']);
   }
-  links.push(['/schedules/new', 'schednew', 'Programar traslado']);
-  links.push(['/schedules', 'sched', isAdmin ? 'Programaciones' : 'Mis programaciones']);
+  if (!isCartera) {
+    links.push(['/schedules/new', 'schednew', 'Programar traslado']);
+    links.push(['/schedules', 'sched', isAdmin ? 'Programaciones' : 'Mis programaciones']);
+  }
   return links
     .map(
       ([href, key, label]) =>
@@ -39,9 +46,12 @@ function navLinks(active, auth) {
 }
 
 function layout(title, body, active, auth) {
-  const brandHref = auth && auth.role === 'admin' ? '/' : '/schedules';
+  const role = auth && auth.role;
+  const brandHref = role === 'admin' ? '/' : role === 'cartera' ? '/cartera' : '/schedules';
+  const roleLabel =
+    role === 'admin' ? 'Administrador' : role === 'cartera' ? 'Cartera' : 'Programador';
   const userBadge = auth
-    ? `<div class="nav-user"><span>${esc(auth.username)} · ${auth.role === 'admin' ? 'Administrador' : 'Programador'}</span><a href="/logout" style="color:#ef4444">Cerrar sesión</a></div>`
+    ? `<div class="nav-user"><span>${esc(auth.username)} · ${roleLabel}</span><a href="/logout" style="color:#ef4444">Cerrar sesión</a></div>`
     : '';
   return `<!DOCTYPE html>
 <html lang="es">
@@ -482,7 +492,7 @@ function renderNumbers(auth) {
 function renderUsers(auth) {
   const body = `
   <h1>Usuarios</h1>
-  <p class="muted">El administrador principal (${esc(config.admin.user)}) se define en el archivo .env y no se puede deshabilitar desde aquí. Los usuarios creados aquí pueden programar traslados.</p>
+  <p class="muted">El administrador principal (${esc(config.admin.user)}) se define en el archivo .env y no se puede deshabilitar desde aquí. Los usuarios creados aquí pueden tener rol Programador, Cartera o Administrador.</p>
   <div class="section">
     <h2>Crear usuario</h2>
     <div id="u-msg" class="msg"></div>
@@ -492,6 +502,7 @@ function renderUsers(auth) {
       <div><label>Rol</label>
         <select id="u-role">
           <option value="scheduler">Usuario programador</option>
+          <option value="cartera">Usuario de Cartera</option>
           <option value="admin">Administrador</option>
         </select>
       </div>
@@ -504,7 +515,28 @@ function renderUsers(auth) {
     <th>Usuario</th><th>Nombre</th><th>Rol</th><th>Estado</th><th>Creado</th><th>Acciones</th>
   </tr></thead><tbody><tr><td colspan="6" class="muted">cargando...</td></tr></tbody></table>
 
+  <div class="section inline-edit" id="u-edit-box">
+    <h2>Editar usuario <span id="ue-ref" class="muted"></span></h2>
+    <div class="form-grid">
+      <input type="hidden" id="ue-id">
+      <div><label>Nombre para mostrar</label><input id="ue-display" autocomplete="off"></div>
+      <div><label>Rol</label>
+        <select id="ue-role">
+          <option value="scheduler">Usuario programador</option>
+          <option value="cartera">Usuario de Cartera</option>
+          <option value="admin">Administrador</option>
+        </select>
+      </div>
+      <div><label>Nueva contraseña (opcional, mín. 8)</label><input id="ue-password" type="password" autocomplete="new-password"></div>
+      <div class="row-actions">
+        <button class="btn" onclick="saveUserEdit()">Guardar cambios</button>
+        <button class="btn secondary" onclick="closeUserEdit()">Cancelar</button>
+      </div>
+    </div>
+  </div>
+
   <script>
+  let _usersById = {};
   function esc(v){ return String(v==null?'':v).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   function msg(text, ok){
     const el = document.getElementById('u-msg');
@@ -512,10 +544,16 @@ function renderUsers(auth) {
     el.textContent = text;
     setTimeout(()=>{ el.className='msg'; el.textContent=''; }, 4000);
   }
+  function roleBadge(r){
+    if(r==='admin') return '<span class="badge-o">admin</span>';
+    if(r==='cartera') return '<span class="badge-p">cartera</span>';
+    return '<span class="badge-s">'+esc(r)+'</span>';
+  }
   async function loadUsers(){
     try{
       const r = await fetch('/api/users'); if(!r.ok) throw new Error(r.status);
       const d = await r.json();
+      _usersById = {};
       const tb = document.querySelector('#tbl-users tbody');
       const rows = [];
       rows.push(\`<tr>
@@ -527,13 +565,15 @@ function renderUsers(auth) {
         <td class="muted">Definido en .env</td>
       </tr>\`);
       for(const u of d.items){
+        _usersById[u.id] = u;
         rows.push(\`<tr>
           <td>\${esc(u.username)}</td>
           <td>\${esc(u.display_name||'-')}</td>
-          <td><span class="\${u.role==='admin'?'badge-o':'badge-s'}">\${esc(u.role)}</span></td>
+          <td>\${roleBadge(u.role)}</td>
           <td>\${u.enabled ? '<span class="status ok">Habilitado</span>' : '<span class="status bad">Deshabilitado</span>'}</td>
           <td>\${esc((u.created_at||'').replace('T',' '))}</td>
           <td><div class="row-actions">
+            <button class="btn secondary small" onclick="openUserEdit(\${u.id})">Editar</button>
             <button class="btn secondary small" onclick="toggleUser(\${u.id}, \${u.enabled?0:1})">\${u.enabled?'Deshabilitar':'Habilitar'}</button>
             <button class="btn secondary small" onclick="resetPassword(\${u.id})">Cambiar contraseña</button>
           </div></td>
@@ -541,6 +581,36 @@ function renderUsers(auth) {
       }
       tb.innerHTML = rows.join('');
     }catch(e){ document.querySelector('#tbl-users tbody').innerHTML = '<tr><td colspan="6">Error: '+esc(e.message)+'</td></tr>'; }
+  }
+  function openUserEdit(id){
+    const u = _usersById[id];
+    if(!u) return;
+    document.getElementById('ue-id').value = String(u.id);
+    document.getElementById('ue-ref').textContent = u.username;
+    document.getElementById('ue-display').value = u.display_name || '';
+    document.getElementById('ue-role').value = u.role || 'scheduler';
+    document.getElementById('ue-password').value = '';
+    document.getElementById('u-edit-box').style.display = 'block';
+    document.getElementById('u-edit-box').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  function closeUserEdit(){
+    document.getElementById('u-edit-box').style.display = 'none';
+  }
+  async function saveUserEdit(){
+    const id = document.getElementById('ue-id').value;
+    const payload = {
+      display_name: document.getElementById('ue-display').value.trim(),
+      role: document.getElementById('ue-role').value,
+    };
+    const pwd = document.getElementById('ue-password').value;
+    if(pwd) payload.password = pwd;
+    const r = await fetch('/api/users/'+id, { method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) });
+    const d = await r.json().catch(()=>({}));
+    if(r.ok){
+      closeUserEdit();
+      msg('Usuario actualizado correctamente', true);
+      loadUsers();
+    } else { msg(d.error || 'No se pudo actualizar el usuario', false); }
   }
   async function createUser(){
     const payload = {
@@ -1629,6 +1699,215 @@ function renderCashClosing(auth) {
   return layout('Cierre y Apertura de Cajas', body, 'cashclosing', auth);
 }
 
+function renderCartera(auth) {
+  const body = `
+  <h1>CARTERA — Bloqueo y Desbloqueo de Usuarios</h1>
+  <p class="muted">Administra el bloqueo y desbloqueo de usuarios de SuperFlex Security para SERVIRED y MULTIRED. El listado muestra únicamente los bloqueos activos registrados por el área de CARTERA.</p>
+
+  <div class="section">
+    <h2>Bloquear usuario</h2>
+    <div id="ct-msg" class="msg"></div>
+    <div class="form-grid">
+      <div>
+        <label>Número de identificación</label>
+        <input id="ct-doc" inputmode="numeric" placeholder="Ej: 1112470841" autocomplete="off">
+      </div>
+      <div>
+        <label>Empresa</label>
+        <select id="ct-company">
+          <option value="SERVIRED">SERVIRED</option>
+          <option value="MULTIRED">MULTIRED</option>
+        </select>
+      </div>
+      <div>
+        <button id="ct-block-btn" class="btn danger" onclick="blockCarteraUser()">BLOQUEAR USUARIO</button>
+      </div>
+    </div>
+    <p id="ct-busy" class="muted" style="display:none;margin-top:10px;">⏳ Procesando solicitud en SuperFlex Security, por favor espera...</p>
+  </div>
+
+  <div class="section">
+    <h2>Usuarios bloqueados por CARTERA</h2>
+    <div class="filters">
+      <input id="f-ct-doc" placeholder="Filtrar por identificación">
+      <select id="f-ct-company">
+        <option value="">Todas las empresas</option>
+        <option value="SERVIRED">SERVIRED</option>
+        <option value="MULTIRED">MULTIRED</option>
+      </select>
+      <button class="btn secondary" onclick="loadBlocks()">Filtrar</button>
+      <button class="btn secondary" onclick="clearBlockFilters()">Limpiar</button>
+    </div>
+    <table id="tbl-ct-blocks"><thead><tr>
+      <th>Identificación</th><th>Nombre</th><th>Empresa</th><th>Fecha y hora bloqueo</th><th>Bloqueado por</th><th>Estado</th><th>Acciones</th>
+    </tr></thead><tbody><tr><td colspan="7" class="muted">cargando...</td></tr></tbody></table>
+  </div>
+
+  <div class="section">
+    <h2>Historial de bloqueos y desbloqueos</h2>
+    <div class="filters">
+      <input id="f-cth-doc" placeholder="Buscar identificación">
+      <select id="f-cth-company">
+        <option value="">Todas las empresas</option>
+        <option value="SERVIRED">SERVIRED</option>
+        <option value="MULTIRED">MULTIRED</option>
+      </select>
+      <select id="f-cth-status">
+        <option value="">Todos los estados</option>
+        <option value="BLOCKED">Bloqueado</option>
+        <option value="UNBLOCKED">Desbloqueado</option>
+      </select>
+      <button class="btn secondary" onclick="loadHistory()">Buscar</button>
+    </div>
+    <table id="tbl-ct-history"><thead><tr>
+      <th>Identificación</th><th>Empresa</th><th>Estado</th><th>Bloqueado por / Fecha</th><th>Desbloqueado por / Fecha</th><th>Detalle</th>
+    </tr></thead><tbody><tr><td colspan="6" class="muted">cargando...</td></tr></tbody></table>
+  </div>
+
+  <script>
+  let _ctInFlight = false;
+  function esc(v){ return String(v==null?'':v).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  function showMsg(text, ok){
+    const el = document.getElementById('ct-msg');
+    el.className = 'msg ' + (ok ? 'ok' : 'err');
+    el.textContent = text;
+  }
+  function setBusy(busy){
+    _ctInFlight = busy;
+    document.getElementById('ct-block-btn').disabled = busy;
+    document.getElementById('ct-busy').style.display = busy ? 'block' : 'none';
+    document.querySelectorAll('#tbl-ct-blocks button[data-unblock-id]').forEach((b) => { b.disabled = busy; });
+  }
+  function compBadge(c){
+    return c === 'SERVIRED' ? '<span class="badge-s">SERVIRED</span>' : '<span class="badge-o">MULTIRED</span>';
+  }
+  async function loadBlocks(){
+    try{
+      const params = new URLSearchParams();
+      const doc = document.getElementById('f-ct-doc').value.trim();
+      const comp = document.getElementById('f-ct-company').value;
+      if(doc) params.set('document', doc);
+      if(comp) params.set('company', comp);
+      const r = await fetch('/api/cartera/blocks?' + params.toString());
+      if(!r.ok) throw new Error(r.status);
+      const d = await r.json();
+      const tb = document.querySelector('#tbl-ct-blocks tbody');
+      if(!d.items || d.items.length === 0){
+        tb.innerHTML = '<tr><td colspan="7" class="muted">No hay usuarios bloqueados por CARTERA con esos filtros.</td></tr>';
+        return;
+      }
+      tb.innerHTML = d.items.map(it => \`<tr>
+        <td><strong>\${esc(it.document)}</strong></td>
+        <td>\${esc(it.user_full_name || '—')}</td>
+        <td>\${compBadge(it.company)}</td>
+        <td>\${esc((it.blocked_at || '').replace('T', ' '))}</td>
+        <td>\${esc(it.blocked_by || '—')}</td>
+        <td><span class="status bad">BLOQUEADO</span></td>
+        <td><button class="btn small" data-unblock-id="\${it.id}" data-doc="\${esc(it.document)}" data-company="\${esc(it.company)}" \${_ctInFlight ? 'disabled' : ''}>DESBLOQUEAR</button></td>
+      </tr>\`).join('');
+    }catch(e){
+      document.querySelector('#tbl-ct-blocks tbody').innerHTML = '<tr><td colspan="7">Error cargando bloqueos: '+esc(e.message)+'</td></tr>';
+    }
+  }
+  function clearBlockFilters(){
+    document.getElementById('f-ct-doc').value = '';
+    document.getElementById('f-ct-company').value = '';
+    loadBlocks();
+  }
+  async function loadHistory(){
+    try{
+      const params = new URLSearchParams();
+      const doc = document.getElementById('f-cth-doc').value.trim();
+      const comp = document.getElementById('f-cth-company').value;
+      const st = document.getElementById('f-cth-status').value;
+      if(doc) params.set('document', doc);
+      if(comp) params.set('company', comp);
+      if(st) params.set('status', st);
+      const r = await fetch('/api/cartera/history?' + params.toString());
+      if(!r.ok) throw new Error(r.status);
+      const d = await r.json();
+      const tb = document.querySelector('#tbl-ct-history tbody');
+      if(!d.items || d.items.length === 0){
+        tb.innerHTML = '<tr><td colspan="6" class="muted">Sin registros en el historial.</td></tr>';
+        return;
+      }
+      tb.innerHTML = d.items.map(it => \`<tr>
+        <td><strong>\${esc(it.document)}</strong></td>
+        <td>\${compBadge(it.company)}</td>
+        <td>\${it.status === 'BLOCKED' ? '<span class="status bad">BLOQUEADO</span>' : '<span class="status ok">DESBLOQUEADO</span>'}</td>
+        <td>\${esc(it.blocked_by || '—')}<br><span class="muted">\${esc((it.blocked_at || '').replace('T', ' '))}</span></td>
+        <td>\${it.unblocked_by ? esc(it.unblocked_by) + '<br><span class="muted">' + esc((it.unblocked_at || '').replace('T', ' ')) + '</span>' : '—'}</td>
+        <td class="muted">\${esc(it.status === 'UNBLOCKED' ? (it.unblock_message || '') : (it.block_message || ''))}</td>
+      </tr>\`).join('');
+    }catch(e){
+      document.querySelector('#tbl-ct-history tbody').innerHTML = '<tr><td colspan="6">Error cargando historial: '+esc(e.message)+'</td></tr>';
+    }
+  }
+  async function blockCarteraUser(){
+    if(_ctInFlight) return;
+    const doc = document.getElementById('ct-doc').value.trim();
+    const company = document.getElementById('ct-company').value;
+    if(!/^\\d{5,20}$/.test(doc)){
+      showMsg('Ingrese un número de identificación válido (solo dígitos, 5 a 20 caracteres).', false);
+      return;
+    }
+    if(!confirm('¿Confirmas BLOQUEAR al usuario ' + doc + ' en ' + company + '?')) return;
+    setBusy(true);
+    try{
+      const r = await fetch('/api/cartera/block', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ document: doc, company }),
+      });
+      const d = await r.json().catch(()=>({}));
+      if(r.ok && d.ok){
+        document.getElementById('ct-doc').value = '';
+        showMsg(d.message || 'Usuario bloqueado correctamente en SuperFlex.', true);
+      } else {
+        showMsg(d.error || 'No fue posible bloquear el usuario.', false);
+      }
+      await loadBlocks();
+      await loadHistory();
+    }catch(e){
+      showMsg('Error de conexión: ' + e.message, false);
+    }finally{
+      setBusy(false);
+    }
+  }
+  async function unblockCarteraUser(id, doc, company){
+    if(_ctInFlight) return;
+    if(!confirm('¿Confirmas DESBLOQUEAR al usuario ' + doc + ' en ' + company + '?')) return;
+    setBusy(true);
+    try{
+      const r = await fetch('/api/cartera/blocks/' + id + '/unblock', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const d = await r.json().catch(()=>({}));
+      if(r.ok && d.ok){
+        showMsg(d.message || 'Usuario desbloqueado correctamente en SuperFlex.', true);
+      } else {
+        showMsg(d.error || 'No fue posible desbloquear el usuario.', false);
+      }
+      await loadBlocks();
+      await loadHistory();
+    }catch(e){
+      showMsg('Error de conexión: ' + e.message, false);
+    }finally{
+      setBusy(false);
+    }
+  }
+  document.querySelector('#tbl-ct-blocks tbody').addEventListener('click', (ev) => {
+    const btn = ev.target.closest('button[data-unblock-id]');
+    if(!btn || _ctInFlight) return;
+    unblockCarteraUser(btn.getAttribute('data-unblock-id'), btn.getAttribute('data-doc'), btn.getAttribute('data-company'));
+  });
+  loadBlocks();
+  loadHistory();
+  </script>`;
+  return layout('Cartera — Bloqueo y Desbloqueo', body, 'cartera', auth);
+}
+
 module.exports = {
   renderDashboard,
   renderHistory,
@@ -1640,6 +1919,7 @@ module.exports = {
   renderSuperflex,
   renderRaffleLotteries,
   renderCashClosing,
+  renderCartera,
   renderLogin,
   layout,
 };

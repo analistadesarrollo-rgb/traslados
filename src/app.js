@@ -18,6 +18,7 @@ const {
   renderSuperflex,
   renderRaffleLotteries,
   renderCashClosing,
+  renderCartera,
 } = require('./views');
 
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
@@ -166,7 +167,13 @@ function createApp() {
           'Set-Cookie',
           `${auth.SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secureAttr}`
         );
-        return res.redirect(user.role === 'admin' ? '/' : '/schedules');
+        const homeByRole =
+          user.role === 'admin'
+            ? '/'
+            : user.role === 'cartera'
+              ? '/cartera'
+              : '/schedules';
+        return res.redirect(homeByRole);
       }
       loginLimiter.recordFailure(ipKey);
       return res.status(401).send(renderLogin('Usuario o contraseña incorrectos'));
@@ -263,12 +270,18 @@ function createApp() {
     res.send(renderCashClosing(req.auth));
   });
 
+  // Módulo CARTERA (cartera y admin)
+  app.get('/cartera', requirePageRole('cartera'), (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(renderCartera(req.auth));
+  });
+
   // Programación de traslados (admin y scheduler)
-  app.get('/schedules/new', (req, res) => {
+  app.get('/schedules/new', requirePageRole('scheduler'), (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.send(renderScheduleNew(req.auth));
   });
-  app.get('/schedules', (req, res) => {
+  app.get('/schedules', requirePageRole('scheduler'), (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.send(renderSchedules(req.auth));
   });

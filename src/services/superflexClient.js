@@ -400,10 +400,71 @@ async function changePosResource(company, payload) {
   }
 }
 
+/**
+ * Solicita al contenedor de la empresa correspondiente bloquear (active=false)
+ * o desbloquear (active=true) un usuario en SuperFlex Security.
+ */
+async function setUserActiveStatus(company, { document, active, requestId = null, messageId = null }) {
+  const key = String(company || '').toUpperCase();
+  const baseUrl = getWorkerUrl(key);
+  if (!baseUrl) {
+    return {
+      ok: false,
+      company: key,
+      errorCode: 'COMPANY_NOT_CONFIGURED',
+      error: `No hay URL configurada para la empresa ${key}.`,
+    };
+  }
+
+  try {
+    const res = await fetch(`${baseUrl}/user-status`, {
+      method: 'POST',
+      headers: buildHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ document, active: Boolean(active), requestId, messageId }),
+      signal: AbortSignal.timeout(config.superflex.requestTimeoutMs),
+    });
+
+    const data = await res.json().catch(() => null);
+    if (!res.ok) return mapHttpFailure(key, res, data);
+    if (!data || typeof data !== 'object') {
+      return {
+        ok: false,
+        company: key,
+        errorCode: 'SUPERFLEX_UNREACHABLE',
+        error: `Respuesta inválida del entorno ${key} (HTTP ${res.status}).`,
+      };
+    }
+    return data;
+  } catch (err) {
+    logger.error('Error comunicando cambio de estado de usuario con entorno SuperFlex', {
+      company: key,
+      requestId,
+      document,
+      active,
+      error: err.message,
+    });
+    if (err && (err.name === 'TimeoutError' || /aborted due to timeout/i.test(String(err.message)))) {
+      return {
+        ok: false,
+        company: key,
+        errorCode: 'SUPERFLEX_TIMEOUT',
+        error: `Tiempo de espera agotado al comunicarse con el entorno de ${key}. Verifique el estado del usuario en SuperFlex antes de reintentar.`,
+      };
+    }
+    return {
+      ok: false,
+      company: key,
+      errorCode: 'SUPERFLEX_UNREACHABLE',
+      error: `No fue posible comunicarse con el entorno de ${key}: ${err.message}`,
+    };
+  }
+}
+
 module.exports = {
   getWorkerUrl,
   assignPapeleria,
   resetPassword,
+  setUserActiveStatus,
   checkInventory,
   createAndApproveRaffle,
   changePosResource,

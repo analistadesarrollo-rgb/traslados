@@ -2123,6 +2123,194 @@ function listWaOutageNotifications(opts = {}) {
     .all(limit, offset);
 }
 
+// ---------------------------------------------------------------------
+// CARTERA — BLOQUEOS Y DESBLOQUEOS DE USUARIOS EN SUPERFLEX SECURITY
+// ---------------------------------------------------------------------
+
+function findActiveCarteraBlock(document, company) {
+  const db = getDb();
+  const cleanDoc = String(document || '').trim();
+  const cleanComp = String(company || '').trim().toUpperCase();
+  if (!cleanDoc || !cleanComp) return null;
+  return (
+    db
+      .prepare(
+        `SELECT * FROM cartera_user_blocks
+          WHERE document = ? AND company = ? AND status = 'BLOCKED'
+          LIMIT 1`
+      )
+      .get(cleanDoc, cleanComp) || null
+  );
+}
+
+function findActiveCarteraBlocksByDocument(document) {
+  const db = getDb();
+  const cleanDoc = String(document || '').trim();
+  if (!cleanDoc) return [];
+  return db
+    .prepare(
+      `SELECT * FROM cartera_user_blocks
+        WHERE document = ? AND status = 'BLOCKED'
+        ORDER BY company ASC`
+    )
+    .all(cleanDoc);
+}
+
+function getCarteraBlockById(id) {
+  const db = getDb();
+  return db.prepare('SELECT * FROM cartera_user_blocks WHERE id = ?').get(Number(id)) || null;
+}
+
+function createCarteraBlock(data) {
+  const db = getDb();
+  const ts = nowLocal();
+  const res = db
+    .prepare(
+      `INSERT INTO cartera_user_blocks
+         (document, company, user_full_name, status, blocked_by, blocked_at,
+          block_worker_mac, block_message, created_at, updated_at)
+       VALUES (?, ?, ?, 'BLOCKED', ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      String(data.document || '').trim(),
+      String(data.company || '').trim().toUpperCase(),
+      data.user_full_name || null,
+      data.blocked_by || 'cartera',
+      ts,
+      data.block_worker_mac || null,
+      data.block_message || null,
+      ts,
+      ts
+    );
+  return res.lastInsertRowid;
+}
+
+function markCarteraBlockUnblocked(id, data = {}) {
+  const db = getDb();
+  const ts = nowLocal();
+  const res = db
+    .prepare(
+      `UPDATE cartera_user_blocks
+          SET status = 'UNBLOCKED',
+              unblocked_by = ?,
+              unblocked_at = ?,
+              unblock_worker_mac = ?,
+              unblock_message = ?,
+              updated_at = ?
+        WHERE id = ? AND status = 'BLOCKED'`
+    )
+    .run(
+      data.unblocked_by || 'cartera',
+      ts,
+      data.unblock_worker_mac || null,
+      data.unblock_message || null,
+      ts,
+      Number(id)
+    );
+  return res.changes > 0;
+}
+
+function listActiveCarteraBlocks(opts = {}) {
+  const db = getDb();
+  const { document, company, limit = 200, offset = 0 } = opts;
+  const where = [`status = 'BLOCKED'`];
+  const params = [];
+  if (document) {
+    where.push('document LIKE ?');
+    params.push(`%${String(document).trim()}%`);
+  }
+  if (company) {
+    where.push('company = ?');
+    params.push(String(company).trim().toUpperCase());
+  }
+  params.push(limit, offset);
+  return db
+    .prepare(
+      `SELECT * FROM cartera_user_blocks
+        WHERE ${where.join(' AND ')}
+        ORDER BY blocked_at DESC, id DESC
+        LIMIT ? OFFSET ?`
+    )
+    .all(...params);
+}
+
+function listCarteraHistory(opts = {}) {
+  const db = getDb();
+  const { document, company, status, limit = 200, offset = 0 } = opts;
+  const where = [];
+  const params = [];
+  if (document) {
+    where.push('document LIKE ?');
+    params.push(`%${String(document).trim()}%`);
+  }
+  if (company) {
+    where.push('company = ?');
+    params.push(String(company).trim().toUpperCase());
+  }
+  if (status) {
+    where.push('status = ?');
+    params.push(String(status).trim().toUpperCase());
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  params.push(limit, offset);
+  return db
+    .prepare(
+      `SELECT * FROM cartera_user_blocks
+        ${whereSql}
+        ORDER BY COALESCE(updated_at, blocked_at) DESC, id DESC
+        LIMIT ? OFFSET ?`
+    )
+    .all(...params);
+}
+
+function logCarteraOperation(entry) {
+  const db = getDb();
+  const res = db
+    .prepare(
+      `INSERT INTO cartera_operation_logs
+         (block_id, action, document, company, actor, status, error_code, message, worker_mac, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      entry.block_id != null ? Number(entry.block_id) : null,
+      String(entry.action || '').toUpperCase(),
+      String(entry.document || '').trim(),
+      String(entry.company || '').trim().toUpperCase(),
+      entry.actor || null,
+      String(entry.status || '').toUpperCase(),
+      entry.error_code || null,
+      entry.message || null,
+      entry.worker_mac || null,
+      nowLocal()
+    );
+  return res.lastInsertRowid;
+}
+
+function listCarteraOperationLogs(opts = {}) {
+  const db = getDb();
+  const { document, company, limit = 200, offset = 0 } = opts;
+  const where = [];
+  const params = [];
+  if (document) {
+    where.push('document LIKE ?');
+    params.push(`%${String(document).trim()}%`);
+  }
+  if (company) {
+    where.push('company = ?');
+    params.push(String(company).trim().toUpperCase());
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  params.push(limit, offset);
+  return db
+    .prepare(
+      `SELECT * FROM cartera_operation_logs
+        ${whereSql}
+        ORDER BY created_at DESC, id DESC
+        LIMIT ? OFFSET ?`
+    )
+    .all(...params);
+}
+
 module.exports = {
   runInTx,
   // transfer_requests
@@ -2240,4 +2428,14 @@ module.exports = {
   markWaOutageNotificationSent,
   markWaOutageNotificationFailed,
   listWaOutageNotifications,
+  // cartera_user_blocks & cartera_operation_logs
+  findActiveCarteraBlock,
+  findActiveCarteraBlocksByDocument,
+  getCarteraBlockById,
+  createCarteraBlock,
+  markCarteraBlockUnblocked,
+  listActiveCarteraBlocks,
+  listCarteraHistory,
+  logCarteraOperation,
+  listCarteraOperationLogs,
 };

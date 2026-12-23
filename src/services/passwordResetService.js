@@ -62,6 +62,10 @@ function buildSuccessReply(data) {
   return `El restablecimiento de contraseña del usuario con documento ${data.document} se realizó correctamente.`;
 }
 
+function buildCarteraBlockedReply() {
+  return 'Su usuario se encuentra bloqueado por el área de CARTERA. Por este motivo, no es posible realizar el proceso de reinicio. Por favor, comuníquese con el área correspondiente para validar su situación.';
+}
+
 function buildFailureReply({ company, document, errorCode, error, notFoundInBoth = false }) {
   const lines = ['❌ No fue posible restablecer la contraseña del usuario.', ''];
   if (company) lines.push(`Empresa: ${company}`);
@@ -236,8 +240,49 @@ async function handleIncoming(ctx) {
     Array.isArray(companyRes.companies) && companyRes.companies.length > 0
       ? companyRes.companies
       : [companyRes.company];
-  const initialCompany = companies[0];
-  const companyDisplay = companies.join(' / ');
+
+  // 4.1) Validación CARTERA: impedir reinicio si el usuario está bloqueado por CARTERA en su empresa
+  const blockedCompanies = [];
+  const allowedCompanies = [];
+  for (const comp of companies) {
+    const activeBlock = repo.findActiveCarteraBlock(parsed.document, comp);
+    if (activeBlock) {
+      blockedCompanies.push(comp);
+    } else {
+      allowedCompanies.push(comp);
+    }
+  }
+
+  if (allowedCompanies.length === 0) {
+    const blockedDisplay = blockedCompanies.join(' / ');
+    const errorMsg = `Usuario bloqueado por el área de CARTERA en ${blockedDisplay}.`;
+    const requestId = repo.createPasswordResetRequest({
+      message_id: messageId,
+      phone_number: phoneNumber,
+      contact_label: companyRes.matchedLabel,
+      company: blockedCompanies.join('/'),
+      document: parsed.document,
+      status: STATUS.FAILED,
+      error_code: 'BLOCKED_BY_CARTERA',
+      error_message: errorMsg,
+      raw_message: rawMessage,
+    });
+    logger.warn('Reinicio rechazado: usuario bloqueado por CARTERA', {
+      requestId,
+      document: parsed.document,
+      companies: blockedCompanies,
+    });
+    return {
+      type: 'blocked-by-cartera',
+      text: buildCarteraBlockedReply(),
+      requestId,
+      company: blockedCompanies[0],
+      blockedCompanies,
+    };
+  }
+
+  const initialCompany = allowedCompanies[0];
+  const companyDisplay = allowedCompanies.join(' / ');
 
   // 5) Registrar solicitud PENDING
   const requestId = repo.createPasswordResetRequest({
@@ -264,12 +309,12 @@ async function handleIncoming(ctx) {
       let result = null;
       const attemptedCompanies = [];
 
-      for (let i = 0; i < companies.length; i += 1) {
-        const targetCompany = companies[i];
+      for (let i = 0; i < allowedCompanies.length; i += 1) {
+        const targetCompany = allowedCompanies[i];
         if (i > 0) {
           logger.info('Usuario no encontrado en empresa anterior; intentando siguiente empresa', {
             requestId,
-            previousCompany: companies[i - 1],
+            previousCompany: allowedCompanies[i - 1],
             nextCompany: targetCompany,
             document: parsed.document,
           });
@@ -339,6 +384,31 @@ async function handleIncoming(ctx) {
 
       const errorCode = (result && result.errorCode) || 'UNEXPECTED';
       const errorMessage = (result && result.error) || 'Error inesperado.';
+      if (errorCode === 'DOCUMENT_NOT_FOUND' && blockedCompanies.length > 0) {
+        const storedBlockedComp = blockedCompanies.join('/');
+        repo.updatePasswordResetRequest(requestId, {
+          company: storedBlockedComp,
+          status: STATUS.FAILED,
+          completed_at: completedAt,
+          error_code: 'BLOCKED_BY_CARTERA',
+          error_message: `Usuario bloqueado por el área de CARTERA en ${blockedCompanies.join(' / ')}.`,
+        });
+        const blockedText = buildCarteraBlockedReply();
+        try {
+          await sendReply(blockedText);
+        } catch (notifyErr) {
+          logger.error('Error enviando aviso de bloqueo CARTERA', {
+            requestId,
+            error: notifyErr.message,
+          });
+        }
+        return {
+          ok: false,
+          requestId,
+          errorCode: 'BLOCKED_BY_CARTERA',
+          errorMessage: blockedText,
+        };
+      }
       const notFoundInBoth =
         errorCode === 'DOCUMENT_NOT_FOUND' && attemptedCompanies.length > 1;
       const storedCompany = notFoundInBoth
@@ -425,7 +495,7 @@ async function handleIncoming(ctx) {
     text: buildProcessingReply(companyDisplay, parsed.document),
     requestId,
     company: initialCompany,
-    companies,
+    companies: allowedCompanies,
     completionPromise,
   };
 }
@@ -438,4 +508,5 @@ module.exports = {
   buildCompanyNotIdentifiedReply,
   buildSuccessReply,
   buildFailureReply,
+  buildCarteraBlockedReply,
 };

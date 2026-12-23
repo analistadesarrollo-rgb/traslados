@@ -12,7 +12,7 @@ const logger = require('../logger').child('users');
  */
 
 const USERNAME_RE = /^[a-zA-Z0-9._-]{3,40}$/;
-const ROLES = ['admin', 'scheduler'];
+const ROLES = ['admin', 'scheduler', 'cartera'];
 
 function safeUser(user) {
   return {

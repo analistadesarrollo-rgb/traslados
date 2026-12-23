@@ -10,6 +10,7 @@ const session = require('./session');
 const browser = require('./browser');
 const { executeAssignment, checkAvailableInventory } = require('./assignment');
 const { executePasswordReset } = require('./passwordReset');
+const { executeUserStatusChange } = require('./userStatus');
 const { executeCreateAndApproveRaffle } = require('./raffle');
 const { executePosResourceChange } = require('./posResource');
 
@@ -44,6 +45,7 @@ function createWorkerApp(opts = {}) {
   const executor = opts.executor || executeAssignment;
   const inventoryChecker = opts.inventoryChecker || checkAvailableInventory;
   const passwordResetExecutor = opts.passwordResetExecutor || executePasswordReset;
+  const userStatusExecutor = opts.userStatusExecutor || executeUserStatusChange;
   const raffleExecutor = opts.raffleExecutor || executeCreateAndApproveRaffle;
   const posResourceExecutor = opts.posResourceExecutor || executePosResourceChange;
   const sess = opts.session || session;
@@ -239,6 +241,43 @@ function createWorkerApp(opts = {}) {
       logger.error('Error ejecutando /reset-password en worker SuperFlex', {
         company,
         requestId,
+        error: err.message,
+      });
+      return res.status(err.code === 'SUPERFLEX_TIMEOUT' ? 504 : 500).json({
+        ok: false,
+        company,
+        errorCode: err.code || 'UNEXPECTED',
+        error: err.message,
+      });
+    }
+  });
+
+  app.post('/user-status', requireInternalToken, async (req, res) => {
+    const body = req.body || {};
+    const document = String(body.document || '').trim();
+    const active = body.active;
+    const requestId = body.requestId || null;
+
+    if (!/^\d{5,20}$/.test(document) || typeof active !== 'boolean') {
+      return res.status(400).json({
+        ok: false,
+        company,
+        errorCode: 'INVALID_USER_STATUS_PAYLOAD',
+        error: 'Se requieren document numérico (5-20 dígitos) y active booleano.',
+      });
+    }
+
+    try {
+      const result = await executeGuarded('user-status', body, () =>
+        userStatusExecutor({ document, active, requestId })
+      );
+      return res.json(result);
+    } catch (err) {
+      logger.error('Error ejecutando /user-status en worker SuperFlex', {
+        company,
+        requestId,
+        document,
+        active,
         error: err.message,
       });
       return res.status(err.code === 'SUPERFLEX_TIMEOUT' ? 504 : 500).json({

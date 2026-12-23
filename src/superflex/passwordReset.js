@@ -1180,5 +1180,12 @@ module.exports = {
   isSecuritySessionActive,
   isSessionExpiredResponse,
   resetSecuritySessionState,
+  navigateToUsersAdmin,
+  selectCompanyInUsersList,
+  searchUserByDocument,
+  selectAndEditUser,
+  waitForSpinnerGone,
+  dismissToasts,
+  clickExactAnchorOrButton,
   executePasswordReset,
 };

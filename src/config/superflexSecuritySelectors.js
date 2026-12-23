@@ -89,6 +89,8 @@ const USERS_LIST = {
 const EDIT_USER = {
   headingText: 'Editar usuario',
   resetControlText: 'Restablecer contraseña',
+  activeCheckboxLabel: 'Activo',
+  updateButtonText: 'Actualizar',
   cancelButtonText: 'Cancelar',
   confirmDialogSelectors: ['.p-dialog', '[role="dialog"]'],
   confirmButtonText: 'Aceptar',

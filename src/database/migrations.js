@@ -524,6 +524,58 @@ const MIGRATIONS = [
       `);
     },
   },
+  {
+    version: 13,
+    name: 'create_cartera_user_blocks_and_logs',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS cartera_user_blocks (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          document TEXT NOT NULL,
+          company TEXT NOT NULL,
+          user_full_name TEXT,
+          status TEXT NOT NULL DEFAULT 'BLOCKED',
+          blocked_by TEXT NOT NULL,
+          blocked_at TEXT NOT NULL DEFAULT (datetime('now')),
+          unblocked_by TEXT,
+          unblocked_at TEXT,
+          block_worker_mac TEXT,
+          unblock_worker_mac TEXT,
+          block_message TEXT,
+          unblock_message TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          updated_at TEXT
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_cartera_active_doc_company
+          ON cartera_user_blocks (document, company)
+          WHERE status = 'BLOCKED';
+        CREATE INDEX IF NOT EXISTS idx_cartera_status_company_date
+          ON cartera_user_blocks (status, company, blocked_at);
+        CREATE INDEX IF NOT EXISTS idx_cartera_doc_company_created
+          ON cartera_user_blocks (document, company, created_at);
+
+        CREATE TABLE IF NOT EXISTS cartera_operation_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          block_id INTEGER,
+          action TEXT NOT NULL,
+          document TEXT NOT NULL,
+          company TEXT NOT NULL,
+          actor TEXT,
+          status TEXT NOT NULL,
+          error_code TEXT,
+          message TEXT,
+          worker_mac TEXT,
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_cartera_logs_doc_company
+          ON cartera_operation_logs (document, company, created_at);
+        CREATE INDEX IF NOT EXISTS idx_cartera_logs_block_id
+          ON cartera_operation_logs (block_id);
+      `);
+    },
+  },
 ];
 
 /**

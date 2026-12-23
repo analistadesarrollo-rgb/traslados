@@ -86,14 +86,15 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 | `src/index.js` | Orquesta modos, migraciones, mantenimiento, señales de apagado. |
 | `src/app.js` | Express, cookies seguras, rate limit login, CSRF Origin/Referer, rutas de páginas. |
 | `src/config/index.js` | Config central desde `process.env` (defaults incluidos). |
-| `src/database/migrations.js` | Esquema versionado (v1–v12). |
+| `src/database/migrations.js` | Esquema versionado (v1–v13). |
 | `src/database/repository.js` | Toda la capa SQL (cola, solicitudes, usuarios, schedules, alertas, cierre de cajas). |
 | `src/services/transferService.js` | Parsea/valida `TRASLADO`, registra, encola, respuestas. |
 | `src/services/validation.js` | Parser y validación de comandos de traslado. |
 | `src/services/papeleriaService.js` | Orquesta asignación de papelería + alertas. |
 | `src/services/papeleriaValidation.js` | Parser de `ASIGNAR PAPELERIA`. |
-| `src/services/passwordResetService.js` | Orquesta `REINICIAR USUARIO`. |
+| `src/services/passwordResetService.js` | Orquesta `REINICIAR USUARIO` (valida bloqueos activos de CARTERA antes de ejecutar). |
 | `src/services/passwordResetValidation.js` | Parser de reinicio de contraseña. |
+| `src/services/carteraService.js` | Bloqueo/desbloqueo de usuarios en SuperFlex Security por empresa (`SERVIRED`/`MULTIRED`), control anti-duplicados e historial persistente. |
 | `src/services/posResourceService.js` | Orquesta cambios Módem/Radio en Recursos POS (solo etiquetas `TI`). |
 | `src/services/posResourceValidation.js` | Parser, validación `\bTI\b` + empresa única y cálculo de URL con puerto. |
 | `src/services/raffleService.js` | Orquesta rifas diarias/festivos en SuperFlex. |
@@ -126,15 +127,15 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 - **Papelería:** comandos `ASIGNAR PAPELERIA <DOC>`; empresa por etiqueta/contacto; cantidad configurable; alertas de inventario (`LOW_INVENTORY` <= 20 rollos, `EXHAUSTED` = 0).
 - **Reset de contraseña:** comando `REINICIAR USUARIO <DOC>` en SuperFlex Security.
 - **Recursos POS (Módem / Radio / Operadores):** comandos `cambio a modem / radio <POS_ID>` (ajusta `MF-URL-PRINCIPAL` con/sin `:44332` SERVIRED o `:44330` MULTIRED) y `cambio a claro / movistar / tigo <POS_ID>` (ajusta `MF-URL-PRINCIPAL` y `MF-URL-SECUNDARIA` con la IP y puertos de Jamundí/SERVIRED o Yumbo/MULTIRED) vía WhatsApp, habilitados únicamente para números autorizados con token `\bTI\b` y empresa única en su etiqueta; incluye doble guardado y verificación posterior.
-- **Panel admin:** dashboard, historial/detalle, números autorizados, usuarios, programaciones, SuperFlex (MACs, historial papelería/resets/alertas).
-- **Seguridad:** roles `admin`/`scheduler`; contraseñas `scrypt`+salt; `token_version` invalida sesiones; rate limit y CSRF.
+- **Panel admin:** dashboard, historial/detalle, números autorizados, usuarios (roles `admin`, `scheduler`, `cartera`), programaciones, SuperFlex (MACs, historial papelería/resets/alertas), Cartera (`/cartera`).
+- **Seguridad:** roles `admin`/`scheduler`/`cartera`; contraseñas `scrypt`+salt; `token_version` invalida sesiones; rate limit y CSRF.
 - **Resiliencia:** caché de idempotencia (10 min) por `messageId`, timeout por job, recuperación de solicitudes huérfanas al arrancar, rotación de logs (30 días), limpieza de screenshots.
 
 ## 7. Frontend ↔ Backend ↔ APIs
 
 - El frontend es HTML/CSS/JS embebido (`src/views/index.js`) servido por Express; `public/picker.js` para selección de fecha/hora.
-- Páginas: `/`, `/dashboard`, `/history`, `/history/:id`, `/numbers`, `/users`, `/superflex`, `/rifas-loterias`, `/cierre-cajas`, `/schedules`, `/schedules/new`, `/login`, `/logout`.
-- API REST (`/api`): `me`, `dashboard`, `history`, `history/:id`, `qr`, `allowed-numbers` (CRUD), `users` (CRUD), `superflex/macs`, `papeleria`, `password-resets`, `paper-alerts`, `pos-resources`, `raffles/lotteries`, `raffles/settings`, `raffles/executions`, `raffles/execute`, `cash-closing/settings`, `cash-closing/executions`, `cash-closing/execute`, `schedules` (CRUD + cancel), `health` (público).
+- Páginas: `/`, `/dashboard`, `/history`, `/history/:id`, `/numbers`, `/users`, `/superflex`, `/rifas-loterias`, `/cierre-cajas`, `/cartera`, `/schedules`, `/schedules/new`, `/login`, `/logout`.
+- API REST (`/api`): `me`, `dashboard`, `history`, `history/:id`, `qr`, `allowed-numbers` (CRUD), `users` (CRUD), `superflex/macs`, `papeleria`, `password-resets`, `paper-alerts`, `pos-resources`, `raffles/lotteries`, `raffles/settings`, `raffles/executions`, `raffles/execute`, `cash-closing/settings`, `cash-closing/executions`, `cash-closing/execute`, `cartera/blocks`, `cartera/history`, `cartera/block`, `cartera/blocks/:id/unblock`, `schedules` (CRUD + cancel), `health` (público).
 - Autenticación API: cookie de sesión o Basic Auth; mutaciones `/api/*` validan Origin/Referer.
 
 ## 8. Base de datos (SQLite) — entidades principales
@@ -154,6 +155,7 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 - `cash_closing_executions` — trazabilidad diaria del cierre del día anterior, apertura del día actual, captura PNG y envío de correo.
 - `wa_outage_notifications` — registro persistente e idempotente de contactos WhatsApp pendientes de aviso tras caídas del bot.
 - `pos_resource_requests` — trazabilidad de cambios Módem/Radio en `MF-URL-PRINCIPAL` por Punto de Venta.
+- `cartera_user_blocks` / `cartera_operation_logs` — bloqueos activos e historial completo de bloqueos/desbloqueos realizados por el módulo CARTERA en SuperFlex Security (índice único parcial por `document + company` activo).
 
 Sin credenciales en la BD; datos sensibles solo vía entorno.
 

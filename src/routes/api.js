@@ -8,6 +8,7 @@ const schedulesController = require('../controllers/schedulesController');
 const superflexController = require('../controllers/superflexController');
 const rafflesController = require('../controllers/rafflesController');
 const cashClosingController = require('../controllers/cashClosingController');
+const carteraController = require('../controllers/carteraController');
 const repo = require('../database/repository');
 
 /**
@@ -105,12 +106,18 @@ router.post('/cash-closing/execute', requireAuth, requireRole('admin'), cashClos
 router.post('/cash-closing/executions/:id/resend-email', requireAuth, requireRole('admin'), cashClosingController.resendEmail);
 router.get('/cash-closing/executions/:id/screenshot', requireAuth, requireRole('admin'), cashClosingController.getScreenshot);
 
+// Módulo CARTERA (cartera y admin)
+router.get('/cartera/blocks', requireAuth, requireRole('cartera'), carteraController.listActiveBlocks);
+router.get('/cartera/history', requireAuth, requireRole('cartera'), carteraController.listHistory);
+router.post('/cartera/block', requireAuth, requireRole('cartera'), carteraController.blockUser);
+router.post('/cartera/blocks/:id/unblock', requireAuth, requireRole('cartera'), carteraController.unblockUser);
+
 // Programación de traslados (admin y scheduler)
-router.get('/schedules', requireAuth, schedulesController.listSchedules);
-router.post('/schedules', requireAuth, schedulesController.createSchedule);
-router.get('/schedules/:id', requireAuth, schedulesController.getSchedule);
-router.patch('/schedules/:id', requireAuth, schedulesController.updateSchedule);
-router.post('/schedules/:id/cancel', requireAuth, schedulesController.cancelSchedule);
+router.get('/schedules', requireAuth, requireRole('scheduler'), schedulesController.listSchedules);
+router.post('/schedules', requireAuth, requireRole('scheduler'), schedulesController.createSchedule);
+router.get('/schedules/:id', requireAuth, requireRole('scheduler'), schedulesController.getSchedule);
+router.patch('/schedules/:id', requireAuth, requireRole('scheduler'), schedulesController.updateSchedule);
+router.post('/schedules/:id/cancel', requireAuth, requireRole('scheduler'), schedulesController.cancelSchedule);
 
 // Health (público)
 router.get('/health', (req, res) => {

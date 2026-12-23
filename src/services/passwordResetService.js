@@ -62,8 +62,9 @@ function buildSuccessReply(data) {
   return `El restablecimiento de contraseña del usuario con documento ${data.document} se realizó correctamente.`;
 }
 
-function buildCarteraBlockedReply() {
-  return 'Su usuario se encuentra bloqueado por el área de CARTERA. Por este motivo, no es posible realizar el proceso de reinicio. Por favor, comuníquese con el área correspondiente para validar su situación.';
+function buildCarteraBlockedReply(document) {
+  const ref = document ? `El usuario con documento ${document}` : 'El usuario consultado';
+  return `${ref} se encuentra bloqueado por el área de CARTERA. Por este motivo, no es posible realizar el proceso de reinicio. Por favor, validar la situación con el área correspondiente.`;
 }
 
 function buildFailureReply({ company, document, errorCode, error, notFoundInBoth = false }) {
@@ -274,7 +275,7 @@ async function handleIncoming(ctx) {
     });
     return {
       type: 'blocked-by-cartera',
-      text: buildCarteraBlockedReply(),
+      text: buildCarteraBlockedReply(parsed.document),
       requestId,
       company: blockedCompanies[0],
       blockedCompanies,
@@ -393,7 +394,7 @@ async function handleIncoming(ctx) {
           error_code: 'BLOCKED_BY_CARTERA',
           error_message: `Usuario bloqueado por el área de CARTERA en ${blockedCompanies.join(' / ')}.`,
         });
-        const blockedText = buildCarteraBlockedReply();
+        const blockedText = buildCarteraBlockedReply(parsed.document);
         try {
           await sendReply(blockedText);
         } catch (notifyErr) {

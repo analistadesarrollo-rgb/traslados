@@ -297,7 +297,8 @@ test('WhatsApp REINICIAR USUARIO bloquea si existe bloqueo activo de CARTERA en 
     client: fakeResetClient,
   });
   assert.equal(rBlocked.type, 'blocked-by-cartera');
-  assert.match(rBlocked.text, /bloqueado por el área de CARTERA/i);
+  assert.match(rBlocked.text, /El usuario con documento 1112470841 se encuentra bloqueado por el área de CARTERA/i);
+  assert.doesNotMatch(rBlocked.text, /Su usuario/i);
   assert.equal(resetCalls.length, 0);
   assert.equal(repo.getPasswordResetRequestById(rBlocked.requestId).error_code, 'BLOCKED_BY_CARTERA');
 
@@ -327,7 +328,8 @@ test('WhatsApp REINICIAR USUARIO bloquea si existe bloqueo activo de CARTERA en 
   assert.equal(rDual.type, 'queued');
   assert.deepEqual(rDual.companies, ['MULTIRED']);
   await rDual.completionPromise;
-  assert.match(repliesDual[0], /bloqueado por el área de CARTERA/i);
+  assert.match(repliesDual[0], /El usuario con documento 1112470841 se encuentra bloqueado por el área de CARTERA/i);
+  assert.doesNotMatch(repliesDual[0], /Su usuario/i);
 
   // 4) Usuario NO bloqueado -> flujo normal intacto
   const rOk = await passwordResetService.handleIncoming({

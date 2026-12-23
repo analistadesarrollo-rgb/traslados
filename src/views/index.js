@@ -1885,10 +1885,19 @@ function renderCartera(auth) {
       document.querySelector('#tbl-ct-history tbody').innerHTML = '<tr><td colspan="6">Error cargando historial: '+esc(e.message)+'</td></tr>';
     }
   }
-  loadSettings();
-  loadBlocks();
-  loadHistory();
-  setInterval(loadSettings, 30000);
+  function refreshAll(){
+    if(_ctInFlight) return;
+    loadSettings();
+    loadBlocks();
+    loadHistory();
+  }
+  document.getElementById('f-ct-company').addEventListener('change', loadBlocks);
+  document.getElementById('f-ct-doc').addEventListener('keydown', (e) => { if(e.key === 'Enter') loadBlocks(); });
+  document.getElementById('f-cth-company').addEventListener('change', loadHistory);
+  document.getElementById('f-cth-status').addEventListener('change', loadHistory);
+  document.getElementById('f-cth-doc').addEventListener('keydown', (e) => { if(e.key === 'Enter') loadHistory(); });
+  refreshAll();
+  setInterval(refreshAll, 10000);
   </script>`;
   return layout('Cartera — Oracle BNET', body, 'cartera', auth);
 }

@@ -365,7 +365,7 @@ test('API /api/cash-closing/* valida roles, interruptor y listados', async () =>
   assert.equal(rSettings.status, 200);
   assert.equal(rSettings.body.autoEnabled, false);
   assert.equal(rSettings.body.schedulerTime, '06:30');
-  assert.equal(rSettings.body.recipientsCount, 16);
+  assert.equal(rSettings.body.recipientsCount, 17);
 
   const rExecs = await dispatch(app, 'GET', '/api/cash-closing/executions', {
     headers: { authorization: adminHeader },

@@ -228,7 +228,7 @@ const config = {
     password: process.env.CARTERA_ORACLE_PASSWORD || '',
     loginRegistro: process.env.CARTERA_ORACLE_LOGIN_REGISTRO || 'CP31539438',
     libDir: process.env.ORACLE_CLIENT_LIB_DIR || '/opt/oracle/instantclient_19_23',
-    pollIntervalMs: intEnv('CARTERA_ORACLE_SYNC_INTERVAL_MS', 5 * 60 * 1000),
+    pollIntervalMs: intEnv('CARTERA_ORACLE_SYNC_INTERVAL_MS', 30 * 1000),
     maxActionsPerRun: intEnv('CARTERA_ORACLE_MAX_ACTIONS_PER_RUN', 15),
     notFoundCooldownMs: intEnv('CARTERA_ORACLE_NOT_FOUND_COOLDOWN_MS', 6 * 60 * 60 * 1000),
   },

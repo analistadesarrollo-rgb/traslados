@@ -60,7 +60,7 @@ function start(opts = {}) {
   }
 
   running = true;
-  const pollMs = Math.max(60_000, Number(opts.pollIntervalMs || cfg.pollIntervalMs || 5 * 60_000));
+  const pollMs = Math.max(15_000, Number(opts.pollIntervalMs || cfg.pollIntervalMs || 30_000));
 
   const tick = () => {
     if (!running) return;
@@ -74,7 +74,7 @@ function start(opts = {}) {
   pollTimer = setInterval(tick, pollMs);
   if (pollTimer.unref) pollTimer.unref();
 
-  initialTimer = setTimeout(tick, 30_000);
+  initialTimer = setTimeout(tick, 15_000);
   if (initialTimer.unref) initialTimer.unref();
 
   logger.info('Planificador automático CARTERA (Oracle BNET) iniciado', {

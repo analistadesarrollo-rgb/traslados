@@ -1773,7 +1773,9 @@ function renderCartera(auth) {
       conn.textContent = d.configured ? ('Oracle configurado (' + d.oracleHost + '/' + d.oracleSid + ')') : 'Faltan credenciales Oracle en .env';
       const auto = document.getElementById('ct-auto-badge');
       auto.className = 'status ' + (_ctAutoEnabled ? 'ok' : 'warn');
-      auto.textContent = _ctAutoEnabled ? ('Automático ACTIVO (cada ' + Math.round((d.pollIntervalMs || 300000)/60000) + ' min)') : 'Automático DESACTIVADO';
+      const ivMs = d.pollIntervalMs || 30000;
+      const ivText = ivMs < 60000 ? (Math.round(ivMs/1000) + ' seg') : (Math.round(ivMs/60000) + ' min');
+      auto.textContent = _ctAutoEnabled ? ('Automático ACTIVO (cada ' + ivText + ')') : 'Automático DESACTIVADO';
       document.getElementById('ct-toggle-btn').textContent = _ctAutoEnabled ? 'Desactivar automático' : 'Activar automático';
       const ls = d.lastSync || {};
       const box = document.getElementById('ct-last-sync');

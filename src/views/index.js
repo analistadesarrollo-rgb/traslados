@@ -17,7 +17,9 @@ function esc(value) {
 }
 
 function navLinks(active, auth) {
-  const isAdmin = auth && auth.role === 'admin';
+  const role = auth && auth.role;
+  const isAdmin = role === 'admin';
+  const isCartera = role === 'cartera';
   const links = [];
   if (isAdmin) {
     links.push(['/', 'dash', 'Dashboard']);
@@ -28,9 +30,13 @@ function navLinks(active, auth) {
     links.push(['/rifas-loterias', 'rifas', 'Loterías Rifas y Tómbolas']);
     links.push(['/cierre-cajas', 'cashclosing', 'Cierre y Apertura de Cajas']);
     links.push(['/cartera', 'cartera', 'Cartera (Oracle BNET)']);
+  } else if (isCartera) {
+    links.push(['/cartera', 'cartera', 'Cartera (Oracle BNET)']);
   }
-  links.push(['/schedules/new', 'schednew', 'Programar traslado']);
-  links.push(['/schedules', 'sched', isAdmin ? 'Programaciones' : 'Mis programaciones']);
+  if (!isCartera) {
+    links.push(['/schedules/new', 'schednew', 'Programar traslado']);
+    links.push(['/schedules', 'sched', isAdmin ? 'Programaciones' : 'Mis programaciones']);
+  }
   return links
     .map(
       ([href, key, label]) =>
@@ -40,9 +46,12 @@ function navLinks(active, auth) {
 }
 
 function layout(title, body, active, auth) {
-  const brandHref = auth && auth.role === 'admin' ? '/' : '/schedules';
+  const role = auth && auth.role;
+  const brandHref = role === 'admin' ? '/' : role === 'cartera' ? '/cartera' : '/schedules';
+  const roleLabel =
+    role === 'admin' ? 'Administrador' : role === 'cartera' ? 'Cartera' : 'Programador';
   const userBadge = auth
-    ? `<div class="nav-user"><span>${esc(auth.username)} · ${auth.role === 'admin' ? 'Administrador' : 'Programador'}</span><a href="/logout" style="color:#ef4444">Cerrar sesión</a></div>`
+    ? `<div class="nav-user"><span>${esc(auth.username)} · ${roleLabel}</span><a href="/logout" style="color:#ef4444">Cerrar sesión</a></div>`
     : '';
   return `<!DOCTYPE html>
 <html lang="es">
@@ -483,7 +492,7 @@ function renderNumbers(auth) {
 function renderUsers(auth) {
   const body = `
   <h1>Usuarios</h1>
-  <p class="muted">El administrador principal (${esc(config.admin.user)}) se define en el archivo .env y no se puede deshabilitar desde aquí. Los usuarios creados aquí pueden programar traslados.</p>
+  <p class="muted">El administrador principal (${esc(config.admin.user)}) se define en el archivo .env y no se puede deshabilitar desde aquí. Los usuarios creados aquí pueden tener rol Programador, Cartera o Administrador.</p>
   <div class="section">
     <h2>Crear usuario</h2>
     <div id="u-msg" class="msg"></div>
@@ -493,6 +502,7 @@ function renderUsers(auth) {
       <div><label>Rol</label>
         <select id="u-role">
           <option value="scheduler">Usuario programador</option>
+          <option value="cartera">Usuario de Cartera</option>
           <option value="admin">Administrador</option>
         </select>
       </div>
@@ -513,6 +523,7 @@ function renderUsers(auth) {
       <div><label>Rol</label>
         <select id="ue-role">
           <option value="scheduler">Usuario programador</option>
+          <option value="cartera">Usuario de Cartera</option>
           <option value="admin">Administrador</option>
         </select>
       </div>
@@ -535,6 +546,7 @@ function renderUsers(auth) {
   }
   function roleBadge(r){
     if(r==='admin') return '<span class="badge-o">admin</span>';
+    if(r==='cartera') return '<span class="badge-p">cartera</span>';
     return '<span class="badge-s">'+esc(r)+'</span>';
   }
   async function loadUsers(){
@@ -1688,6 +1700,7 @@ function renderCashClosing(auth) {
 }
 
 function renderCartera(auth) {
+  const isAdmin = auth && auth.role === 'admin';
   const body = `
   <h1>CARTERA — Sincronización Automática Oracle BNET → SuperFlex</h1>
   <p class="muted">Consulta automáticamente en Oracle BusinessNET los usuarios en estado <strong>B</strong> (registrados por <code>CP31539438</code>) y los bloquea en SuperFlex Security (<code>39627</code> = MULTIRED, <code>39628</code> = SERVIRED). Si un usuario deja de estar en estado <strong>B</strong>, se desbloquea automáticamente.</p>
@@ -1698,7 +1711,7 @@ function renderCartera(auth) {
     <div class="row-actions" style="align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:12px;">
       <span id="ct-conn-badge" class="status warn">Consultando...</span>
       <span id="ct-auto-badge" class="status warn">Consultando...</span>
-      <button id="ct-toggle-btn" class="btn secondary" onclick="toggleAutoSync()">Cambiar estado</button>
+      ${isAdmin ? '<button id="ct-toggle-btn" class="btn secondary" onclick="toggleAutoSync()">Cambiar estado</button>' : ''}
       <button id="ct-sync-btn" class="btn" onclick="triggerManualSync()">Sincronizar ahora con Oracle</button>
     </div>
     <div id="ct-last-sync" class="muted">Cargando último estado...</div>
@@ -1758,7 +1771,8 @@ function renderCartera(auth) {
   function setBusy(busy){
     _ctInFlight = busy;
     document.getElementById('ct-sync-btn').disabled = busy;
-    document.getElementById('ct-toggle-btn').disabled = busy;
+    const toggleBtn = document.getElementById('ct-toggle-btn');
+    if (toggleBtn) toggleBtn.disabled = busy;
     document.getElementById('ct-busy').style.display = busy ? 'block' : 'none';
   }
   async function loadSettings(){
@@ -1776,7 +1790,8 @@ function renderCartera(auth) {
       const ivMs = d.pollIntervalMs || 30000;
       const ivText = ivMs < 60000 ? (Math.round(ivMs/1000) + ' seg') : (Math.round(ivMs/60000) + ' min');
       auto.textContent = _ctAutoEnabled ? ('Automático ACTIVO (cada ' + ivText + ')') : 'Automático DESACTIVADO';
-      document.getElementById('ct-toggle-btn').textContent = _ctAutoEnabled ? 'Desactivar automático' : 'Activar automático';
+      const toggleBtn = document.getElementById('ct-toggle-btn');
+      if (toggleBtn) toggleBtn.textContent = _ctAutoEnabled ? 'Desactivar automático' : 'Activar automático';
       const ls = d.lastSync || {};
       const box = document.getElementById('ct-last-sync');
       if(ls.lastRunAt){

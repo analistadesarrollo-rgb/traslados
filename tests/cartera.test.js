@@ -100,11 +100,11 @@ beforeEach(() => {
   db.exec('DELETE FROM users;');
 });
 
-test('rol manual cartera ya no existe y /api/cartera/* es exclusivo de admin', async () => {
+test('admin crea usuario cartera con acceso exclusivo a /cartera y lectura/sync sin permisos admin ni schedules', async () => {
   const adminAuth = { authorization: basicHeader('admin', 'adminpass-test') };
 
-  // Intentar crear rol cartera debe retornar 400
-  const rejected = await dispatch(app, 'POST', '/api/users', {
+  // Admin sí puede crear rol cartera
+  const created = await dispatch(app, 'POST', '/api/users', {
     headers: adminAuth,
     body: {
       username: 'ana.cartera',
@@ -113,7 +113,33 @@ test('rol manual cartera ya no existe y /api/cartera/* es exclusivo de admin', a
       password: 'Password123!',
     },
   });
-  assert.equal(rejected.status, 400);
+  assert.equal(created.status, 201);
+  assert.equal(created.body.item.role, 'cartera');
+
+  const carteraAuth = { authorization: basicHeader('ana.cartera', 'Password123!') };
+
+  // Cartera sí puede leer estado, bloqueos e historial
+  const me = await dispatch(app, 'GET', '/api/me', { headers: carteraAuth });
+  assert.equal(me.status, 200);
+  assert.equal(me.body.user.role, 'cartera');
+
+  const carteraSettings = await dispatch(app, 'GET', '/api/cartera/settings', { headers: carteraAuth });
+  assert.equal(carteraSettings.status, 200);
+  const carteraBlocks = await dispatch(app, 'GET', '/api/cartera/blocks', { headers: carteraAuth });
+  assert.equal(carteraBlocks.status, 200);
+  const carteraHistory = await dispatch(app, 'GET', '/api/cartera/history', { headers: carteraAuth });
+  assert.equal(carteraHistory.status, 200);
+
+  // Cartera NO puede apagar el sincronizador automático ni entrar a admin ni schedules
+  for (const [method, forbiddenUrl, payload] of [
+    ['PUT', '/api/cartera/settings', { autoSyncEnabled: false }],
+    ['GET', '/api/users', null],
+    ['GET', '/api/dashboard', null],
+    ['GET', '/api/schedules', null],
+  ]) {
+    const res = await dispatch(app, method, forbiddenUrl, { headers: carteraAuth, body: payload });
+    assert.equal(res.status, 403, `cartera no debería acceder a ${method} ${forbiddenUrl}`);
+  }
 
   // Admin sí puede consultar y configurar CARTERA
   const settings = await dispatch(app, 'GET', '/api/cartera/settings', { headers: adminAuth });
@@ -370,16 +396,23 @@ test('workerServer expone POST /user-status con adoptIfAlreadyInactive protegido
   assert.equal(received.adoptIfAlreadyInactive, true);
 });
 
-test('vistas renderCartera y renderUsers reflejan sync automática sin rol manual cartera y tienen JS válido', () => {
-  const htmlCartera = renderCartera({ username: 'admin', role: 'admin' });
-  assert.match(htmlCartera, /Sincronizar ahora con Oracle/);
-  assert.match(htmlCartera, /Usuarios bloqueados actualmente por CARTERA/);
-  assert.doesNotMatch(htmlCartera, /BLOQUEAR USUARIO/);
+test('vistas renderCartera y renderUsers soportan rol cartera aislado con sync automática y tienen JS válido', () => {
+  const htmlCarteraAdmin = renderCartera({ username: 'admin', role: 'admin' });
+  assert.match(htmlCarteraAdmin, /Sincronizar ahora con Oracle/);
+  assert.match(htmlCarteraAdmin, /ct-toggle-btn/);
+  assert.match(htmlCarteraAdmin, /Usuarios bloqueados actualmente por CARTERA/);
+
+  const htmlCarteraUser = renderCartera({ username: 'ana.cartera', role: 'cartera' });
+  assert.match(htmlCarteraUser, /Sincronizar ahora con Oracle/);
+  assert.doesNotMatch(htmlCarteraUser, /id="ct-toggle-btn"/);
+  assert.doesNotMatch(htmlCarteraUser, /href="\/users"/);
+  assert.doesNotMatch(htmlCarteraUser, /href="\/superflex"/);
+  assert.doesNotMatch(htmlCarteraUser, /href="\/schedules"/);
 
   const htmlUsers = renderUsers({ username: 'admin', role: 'admin' });
-  assert.doesNotMatch(htmlUsers, /value="cartera"/);
+  assert.match(htmlUsers, /value="cartera"/);
 
-  for (const html of [htmlCartera, htmlUsers]) {
+  for (const html of [htmlCarteraAdmin, htmlCarteraUser, htmlUsers]) {
     const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     assert.ok(scripts.length > 0);
     for (const m of scripts) {

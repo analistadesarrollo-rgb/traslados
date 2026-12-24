@@ -130,8 +130,8 @@ superflex/                   # entrypoint.sh + tray-launcher (Java)
 - **Papelería:** comandos `ASIGNAR PAPELERIA <DOC>`; empresa por etiqueta/contacto; cantidad configurable; alertas de inventario (`LOW_INVENTORY` <= 20 rollos, `EXHAUSTED` = 0).
 - **Reset de contraseña:** comando `REINICIAR USUARIO <DOC>` en SuperFlex Security.
 - **Recursos POS (Módem / Radio / Operadores):** comandos `cambio a modem / radio <POS_ID>` (ajusta `MF-URL-PRINCIPAL` con/sin `:44332` SERVIRED o `:44330` MULTIRED) y `cambio a claro / movistar / tigo <POS_ID>` (ajusta `MF-URL-PRINCIPAL` y `MF-URL-SECUNDARIA` con la IP y puertos de Jamundí/SERVIRED o Yumbo/MULTIRED) vía WhatsApp, habilitados únicamente para números autorizados con token `\bTI\b` y empresa única en su etiqueta; incluye doble guardado y verificación posterior.
-- **Panel admin:** dashboard, historial/detalle, números autorizados, usuarios (roles `admin`, `scheduler`), programaciones, SuperFlex (MACs, historial papelería/resets/alertas), Cartera Oracle BNET (`/cartera`, solo `admin`).
-- **Seguridad:** roles `admin`/`scheduler`; contraseñas `scrypt`+salt; `token_version` invalida sesiones; rate limit y CSRF.
+- **Panel admin:** dashboard, historial/detalle, números autorizados, usuarios (roles `admin`, `scheduler`, `cartera`), programaciones, SuperFlex (MACs, historial papelería/resets/alertas), Cartera Oracle BNET (`/cartera`, roles `cartera` y `admin`).
+- **Seguridad:** roles `admin`/`scheduler`/`cartera`; contraseñas `scrypt`+salt; `token_version` invalida sesiones; rate limit y CSRF.
 - **Resiliencia:** caché de idempotencia (10 min) por `messageId`, timeout por job, recuperación de solicitudes huérfanas al arrancar, rotación de logs (30 días), limpieza de screenshots.
 
 ## 7. Frontend ↔ Backend ↔ APIs

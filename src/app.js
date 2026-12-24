@@ -167,7 +167,13 @@ function createApp() {
           'Set-Cookie',
           `${auth.SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secureAttr}`
         );
-        return res.redirect(user.role === 'admin' ? '/' : '/schedules');
+        const homeByRole =
+          user.role === 'admin'
+            ? '/'
+            : user.role === 'cartera'
+              ? '/cartera'
+              : '/schedules';
+        return res.redirect(homeByRole);
       }
       loginLimiter.recordFailure(ipKey);
       return res.status(401).send(renderLogin('Usuario o contraseña incorrectos'));
@@ -264,8 +270,8 @@ function createApp() {
     res.send(renderCashClosing(req.auth));
   });
 
-  // Módulo CARTERA — Sincronización automática Oracle BNET (solo admin)
-  app.get('/cartera', requirePageRole('admin'), (req, res) => {
+  // Módulo CARTERA — Sincronización automática Oracle BNET (cartera y admin)
+  app.get('/cartera', requirePageRole('cartera'), (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.send(renderCartera(req.auth));
   });
